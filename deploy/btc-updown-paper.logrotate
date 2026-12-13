@@ -1,0 +1,9 @@
+/opt/btc-updown-paper/data/bot.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

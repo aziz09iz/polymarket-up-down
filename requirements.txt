@@ -1,0 +1,6 @@
+# Runtime dependencies
+# websockets dipakai untuk sumber data utama (Binance kline & CLOB order book).
+# Tanpa paket ini bot tetap jalan lewat REST polling.
+websockets>=12.0
+# pyyaml untuk config.yaml (setting bot).
+pyyaml>=6.0

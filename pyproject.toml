@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "btc-updown-paper"
+version = "0.3.0"
+description = "Paper trading bot for Polymarket BTC Up/Down 5m markets with Bollinger Band strategy and Telegram alerts"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    # WebSocket (sumber data utama). Tanpa ini bot fallback ke REST.
+    "websockets>=12.0",
+    # config.yaml
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+btc-updown-paper = "btc_updown.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+btc_updown = []

@@ -1,0 +1,65 @@
+# Setting bot BTC Up/Down 5m paper.
+# Rahasia (token Telegram, akun live) ada di .env, bukan di sini.
+# Bisa diubah dari Telegram: /set <key> <value> untuk key yang didukung.
+
+paper:
+  start_balance: 1000
+  stake: 10
+  # Fee resmi Polymarket (docs): BTC 5m/15m up/down = taker 0.05.
+  # Formula: fee = shares x fee_rate x p x (1 - p), dibayar saat entry.
+  fee_model: taker   # taker (formula resmi) | bps
+  fee_rate: 0.05
+  fee_bps: 0         # hanya dipakai kalau fee_model: bps
+  settle_fee_bps: 0  # Polymarket tidak memungut fee saat settle
+  slippage_bps: 0    # entry sudah memakai harga ask order book
+  db_path: data/paper.db
+
+# Satu akun paper per strategi.
+strategies:
+  - name: BB20x2 60c
+    mode: breakout
+    period: 20
+    mult: 2.0
+    max_price: 0.60
+    enabled: true
+  - name: RSI5 mom 60c
+    mode: rsi-momentum
+    period: 5
+    mult: 2.0
+    max_price: 0.60
+    low: 30
+    high: 70
+    rsi_period: 5
+    enabled: true
+
+trading:
+  entry_cutoff_seconds: 30
+  settle_fallback_seconds: 600
+  # Akun paper boleh settle pakai harga spot kalau Gamma belum resolved.
+  # Akun live selalu menunggu resolusi resmi.
+  paper_fallback: true
+
+market:
+  price_provider: binance
+  prefer_websocket: true
+  ws_stale_seconds: 90
+
+runtime:
+  poll_seconds: 5
+  candle_limit: 120
+
+notifications:
+  level: all            # all | trades | errors | off
+  skip_alerts: digest   # digest | each | off
+  signal_alerts: true  # alert tiap sinyal (on/off via /signal)
+  daily_summary: true
+  daily_summary_hour: 0 # jam UTC
+
+# Eksekusi live (opsional). Aktifkan hanya kalau credential ada di .env.
+live:
+  enabled: false      # harus true + credential di .env + flag --live
+  max_stake: 5        # USDC per order
+  max_daily_loss: 25  # blok entry kalau rugi harian tercapai
+  max_open_positions: 2
+  signature_type: 0   # 0=EOA, 1=email/magic, 2=browser wallet
+  auto_redeem: false  # redeem otomatis kemenangan on-chain (khusus EOA)

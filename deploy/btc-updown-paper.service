@@ -1,0 +1,18 @@
+[Unit]
+Description=BTC Up/Down 5m paper trading bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/btc-updown-paper
+EnvironmentFile=/opt/btc-updown-paper/.env
+ExecStart=/opt/btc-updown-paper/.venv/bin/python -m btc_updown
+Restart=always
+RestartSec=5
+# Log ke data/bot.log (di-rotate oleh logrotate)
+StandardOutput=append:/opt/btc-updown-paper/data/bot.log
+StandardError=append:/opt/btc-updown-paper/data/bot.log
+
+[Install]
+WantedBy=multi-user.target
