@@ -368,6 +368,64 @@ class TestBotFlow(unittest.TestCase):
         self.assertIsNotNone(r1.engine.position_for(market.slug))
         self.assertIsNotNone(r2.engine.position_for(market.slug))
 
+    def test_failed_entry_is_retried_in_same_market(self):
+        class CountingEngine(PaperEngine):
+            def __init__(self):
+                super().__init__(":memory:", 1000.0, account="retry")
+                self.calls = 0
+
+            def open_position(self, *args, **kwargs):
+                self.calls += 1
+                return 1
+
+        market = make_market()
+        engine = CountingEngine()
+        engine.db.execute(
+            "INSERT INTO positions (account, market_slug, side, odds, stake, shares, entry_ts, status) "
+            "VALUES ('retry', ?, 'Up', 0.5, 1, 0, 0, 'FAILED')",
+            (market.slug,),
+        )
+        engine.db.commit()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=QuietTelegram(),
+            runtimes=[StrategyRuntime(StrategySpec("R", 20, 2.0, "breakout", 0.60), engine)],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()
+        self.assertEqual(engine.calls, 1)
+
+    def test_open_position_still_blocks_market(self):
+        class CountingEngine(PaperEngine):
+            def __init__(self):
+                super().__init__(":memory:", 1000.0, account="locked")
+                self.calls = 0
+
+            def open_position(self, *args, **kwargs):
+                self.calls += 1
+                return 1
+
+        market = make_market()
+        engine = CountingEngine()
+        engine.db.execute(
+            "INSERT INTO positions (account, market_slug, side, odds, stake, shares, entry_ts, status) "
+            "VALUES ('locked', ?, 'Up', 0.5, 1, 0, 0, 'OPEN')",
+            (market.slug,),
+        )
+        engine.db.commit()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=QuietTelegram(),
+            runtimes=[StrategyRuntime(StrategySpec("R", 20, 2.0, "breakout", 0.60), engine)],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()
+        self.assertEqual(engine.calls, 0)
+
     def test_scheduled_reconcile_alerts_on_mismatch(self):
         class BadReconcile(FakeLiveEngine):
             def reconcile(self):
