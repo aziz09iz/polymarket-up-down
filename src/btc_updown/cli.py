@@ -132,7 +132,14 @@ def run_live(cfg, tg, args) -> int:
     if not cfg.live_enabled:
         print("⛔ live.enabled masih false di config.yaml - aktifkan dulu.")
         return 2
-    from .live import LiveBroker, LiveEngine, LiveError, LiveLimits, setup_session_key
+    from .live import (
+        LiveBroker,
+        LiveEngine,
+        LiveError,
+        LiveLimits,
+        LiveRiskGroup,
+        setup_session_key,
+    )
 
     limits = LiveLimits(cfg.live_max_stake, cfg.live_max_daily_loss, cfg.live_max_open_positions)
 
@@ -192,19 +199,25 @@ def run_live(cfg, tg, args) -> int:
         return 1
 
     start_balance = broker.collateral_balance()
-    # Satu wallet = satu akun ledger. Semua strategi berbagi akun ini supaya
-    # tidak ada exposure dobel (atau posisi berlawanan) di market yang sama,
-    # dan guard rugi harian berlaku gabungan.
-    shared = LiveEngine(
-        broker, cfg.db_path, start_balance, "LIVE", limits,
-        auto_redeem=cfg.live_auto_redeem,
-    )
-    runtimes = [StrategyRuntime(spec, shared) for spec in specs]
+    # Tiap strategi punya ledger sendiri (atribusi PnL per strategi), sementara
+    # batas rugi harian dan jumlah posisi dihitung gabungan untuk wallet.
+    allocation = start_balance / len(specs)
+    group = LiveRiskGroup(limits.max_daily_loss)
+    runtimes = []
+    for spec in specs:
+        engine = LiveEngine(
+            broker, cfg.db_path, allocation, f"LIVE {spec.name}", limits,
+            auto_redeem=cfg.live_auto_redeem,
+        )
+        engine.risk = group
+        group.register(engine)
+        runtimes.append(StrategyRuntime(spec, engine))
     stake = min(cfg.stake, limits.max_stake)
     bot = Bot(cfg, tg=tg, runtimes=runtimes, verbose=args.verbose, settings_path=args.config)
     bot.log(
-        f"mulai LIVE · {len(specs)} strategi · 1 akun · stake {money(stake)} "
-        f"(max {limits.max_stake:g}) · max loss harian {limits.max_daily_loss:g}"
+        f"mulai LIVE · {len(specs)} strategi · modal/akun {money(allocation)} · "
+        f"stake {money(stake)} (max {limits.max_stake:g}) · "
+        f"max loss harian {limits.max_daily_loss:g}"
     )
     tg.send(
         "🚨 <b>LIVE TRADING AKTIF</b>\n"

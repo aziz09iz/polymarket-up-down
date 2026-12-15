@@ -238,6 +238,39 @@ class TestLiveBroker(unittest.TestCase):
         self.assertEqual(self.broker.token_for("m1", "Down"), "22")
 
 
+class TestLiveRiskGroup(unittest.TestCase):
+    def test_aggregate_daily_loss_blocks_other_strategy(self):
+        from btc_updown.live import LiveRiskGroup
+
+        limits = LiveLimits(max_stake=5, max_daily_loss=3, max_open_positions=10)
+        broker = LiveBroker(limits, client=FakeClient(), market_client=FakeMarkets())
+        e1 = LiveEngine(broker, ":memory:", 100.0, "A", limits)
+        e2 = LiveEngine(broker, ":memory:", 100.0, "B", limits)
+        group = LiveRiskGroup(limits.max_daily_loss)
+        for e in (e1, e2):
+            e.risk = group
+            group.register(e)
+        e1.open_position("m1", "Up", 0.5, 5.0)
+        e1.settle("m1", "Down")
+        with self.assertRaises(ValueError):
+            e2.guard(1.0)
+
+    def test_aggregate_open_positions(self):
+        from btc_updown.live import LiveRiskGroup
+
+        limits = LiveLimits(max_stake=5, max_open_positions=1)
+        broker = LiveBroker(limits, client=FakeClient(), market_client=FakeMarkets())
+        e1 = LiveEngine(broker, ":memory:", 100.0, "A", limits)
+        e2 = LiveEngine(broker, ":memory:", 100.0, "B", limits)
+        group = LiveRiskGroup(limits.max_daily_loss)
+        for e in (e1, e2):
+            e.risk = group
+            group.register(e)
+        e1.open_position("m1", "Up", 0.5, 5.0)
+        with self.assertRaises(ValueError):
+            e2.guard(1.0)
+
+
 class TestLiveEngine(unittest.TestCase):
     def make(self, client=None, limits=None, auto_redeem=False):
         client = client or FakeClient()

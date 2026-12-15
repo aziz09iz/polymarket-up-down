@@ -400,6 +400,27 @@ class LiveBroker:
         raise LiveError(f"saldo posisi {token_id} tidak bisa dibaca")
 
 
+class LiveRiskGroup:
+    """Guard gabungan untuk beberapa akun live di satu wallet.
+
+    Tiap strategi tetap punya ledger sendiri (atribusi PnL), tapi batas rugi
+    harian dan jumlah posisi dihitung untuk seluruh wallet.
+    """
+
+    def __init__(self, max_daily_loss: float):
+        self.max_daily_loss = max_daily_loss
+        self.engines: list["LiveEngine"] = []
+
+    def register(self, engine: "LiveEngine") -> None:
+        self.engines.append(engine)
+
+    def daily_pnl(self) -> float:
+        return sum(sum(row["pnl"] for row in e.daily_stats(1)) for e in self.engines)
+
+    def open_positions(self) -> int:
+        return sum(len(e.open_positions()) for e in self.engines)
+
+
 class LiveEngine(PaperEngine):
     """Ledger akun live: order nyata lewat LiveBroker, dicatat dari fill aktual."""
 
@@ -418,6 +439,7 @@ class LiveEngine(PaperEngine):
         self.broker = broker
         self.limits = limits or broker.limits
         self.auto_redeem = auto_redeem
+        self.risk: LiveRiskGroup | None = None  # guard gabungan antar strategi
 
     def entry_stake(self, stake: float) -> float:
         """Stake live tidak boleh melebihi batas akun."""
@@ -493,9 +515,14 @@ class LiveEngine(PaperEngine):
     def guard(self, stake: float) -> None:
         if stake > self.limits.max_stake:
             raise ValueError(f"stake {stake} > batas live {self.limits.max_stake}")
-        if len(self.open_positions()) >= self.limits.max_open_positions:
+        if self.risk is not None:
+            open_count = self.risk.open_positions()
+            today_pnl = self.risk.daily_pnl()
+        else:
+            open_count = len(self.open_positions())
+            today_pnl = sum(row["pnl"] for row in self.daily_stats(1))
+        if open_count >= self.limits.max_open_positions:
             raise ValueError("jumlah posisi open menyentuh batas live")
-        today_pnl = sum(row["pnl"] for row in self.daily_stats(1))
         if today_pnl <= -self.limits.max_daily_loss:
             raise ValueError(
                 f"batas rugi harian tercapai ({today_pnl:+.2f} <= -{self.limits.max_daily_loss})"
