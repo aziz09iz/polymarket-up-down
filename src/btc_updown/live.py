@@ -94,13 +94,14 @@ def fit_order_amounts(
     min_price: float | None = None,
     tick: float = 0.001,
     max_decimals: int = 4,
-) -> tuple[float, float]:
+    min_amount: float = 1.0,
+) -> tuple[float, float] | None:
     """Pilih (amount, harga) yang taker amount-nya ≤ max_decimals.
 
-    Exchange menolak market BUY dengan taker amount > 4 desimal, sedangkan SDK
-    membulatkan ke 5 desimal untuk market bertick 0.001. Amount (2 desimal)
-    diturunkan minimal, harga dipilih setinggi mungkin di antara ``min_price``
-    dan batas awal, sehingga order tetap dapat match.
+    Exchange menolak market BUY dengan taker amount > 4 desimal (SDK membulatkan
+    ke 5 desimal untuk market bertick 0.001) dan menolak amount di bawah
+    ``min_amount`` (minimum order). Harga dipilih setinggi mungkin di antara
+    ``min_price`` dan batas awal. ``None`` kalau tidak ada kombinasi valid.
     """
     amount_d, price_d = Decimal(str(amount)), Decimal(str(price))
     if _has_at_most(amount_d / price_d, max_decimals):
@@ -108,18 +109,19 @@ def fit_order_amounts(
     floor_d = Decimal(str(min_price)) if min_price else Decimal("0.01")
     step = Decimal(str(tick)) if tick else Decimal("0.01")
     max_m = int((amount_d * 100).to_integral_value(rounding=ROUND_DOWN))
+    min_m = min(max_m, max(1, int(Decimal(str(min_amount)) * 100)))
     # Utamakan harga setinggi mungkin (peluang match lebih besar), baru
-    # turunkan amount sesedikit mungkin.
+    # turunkan amount sesedikit mungkin (tidak di bawah minimum order).
     p = price_d
     while p >= floor_d:
         m = max_m
-        while m > 0:
+        while m >= min_m:
             amt = Decimal(m) / 100
             if _has_at_most(amt / p, max_decimals):
                 return float(amt), float(p)
             m -= 1
         p = (p - step).quantize(step)
-    return float(amount_d), float(price_d)
+    return None
 
 
 def ceil_to_tick(price: float, tick: float = 0.01) -> float:
@@ -302,7 +304,13 @@ class LiveBroker:
         if amount > self.limits.max_stake:
             raise LiveError(f"stake {amount} melebihi batas live {self.limits.max_stake}")
         if tick is not None and float(tick) < 0.01:
-            amount, price = fit_order_amounts(amount, price, floor_price, float(tick))
+            fitted = fit_order_amounts(amount, price, floor_price, float(tick))
+            if fitted is None:
+                raise LiveWaiting(
+                    "tidak ada kombinasi amount/harga valid "
+                    f"(min ${amount:.2f}, taker ≤4 desimal, harga ≤ {price:.2f})"
+                )
+            amount, price = fitted
         price = ceil_to_tick(price, tick or 0.01)
         if not (0 < price < 1):
             raise LiveError(f"harga tidak valid: {price}")
@@ -584,7 +592,7 @@ class LiveEngine(PaperEngine):
         **kwargs,
     ) -> int | None:
         existing = self.position_for(market_slug)
-        if existing is not None and existing["status"] != "FAILED":
+        if existing is not None and existing["status"] not in ("FAILED", "WAITING"):
             return None
         stake = self.entry_stake(stake)
         self.guard(stake)
@@ -606,7 +614,7 @@ class LiveEngine(PaperEngine):
         # penuh: fill sebagian sekecil apa pun akan mengunci market ini.
         required = stake / cap if cap > 0 else stake
         if depth is not None and depth + 1e-9 < required:
-            self._set_status(pid, "FAILED")
+            self._set_status(pid, "WAITING")
             raise LiveWaiting(
                 f"menunggu likuiditas: {depth:.2f} < {required:.2f} shares @ ≤ {cap:.2f}"
             )
@@ -616,6 +624,9 @@ class LiveEngine(PaperEngine):
         cap = min(float(kwargs.get("max_price") or ask), 0.99)
         try:
             response = self.broker.buy(token, stake, cap, floor_price=ask, tick=tick)
+        except LiveWaiting:
+            self._set_status(pid, "WAITING")
+            raise
         except Exception:
             # FAILED tidak mengunci market: Bot mengevaluasi ulang tiap tick dan
             # akan mencoba lagi selama sinyal masih valid.

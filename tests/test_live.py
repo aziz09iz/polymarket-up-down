@@ -118,19 +118,23 @@ class TestParseFill(unittest.TestCase):
 
 class TestFitOrderAmounts(unittest.TestCase):
     def test_finds_pair_with_taker_at_most_4_decimals(self):
-        amount, price = fit_order_amounts(1.0, 0.60, 0.505, 0.001)
-        self.assertLessEqual(amount, 1.0)
-        self.assertGreaterEqual(price, 0.505)
-        self.assertLessEqual(price, 0.60)
+        amount, price = fit_order_amounts(1.0, 0.60, 0.40, 0.001)
+        self.assertAlmostEqual(amount, 1.0)
+        self.assertAlmostEqual(price, 0.5)
         taker = Decimal(str(amount)) / Decimal(str(price))
         self.assertEqual(taker, taker.quantize(Decimal("0.0001")))
+
+    def test_never_below_min_order_amount(self):
+        # $1 @ 0.60 tidak valid (taker 5 desimal) dan $0.99 ditolak exchange
+        # (min $1) -> tidak ada kombinasi valid, bot harus menunggu.
+        self.assertIsNone(fit_order_amounts(1.0, 0.60, 0.505, 0.001))
 
     def test_keeps_pair_that_is_already_valid(self):
         self.assertEqual(fit_order_amounts(1.0, 0.5, 0.4, 0.001), (1.0, 0.5))
 
     def test_prefers_highest_price(self):
-        # 1.00 @ 0.60 tidak valid; lebih baik 0.99 @ 0.60 daripada 1.00 @ 0.50.
-        amount, price = fit_order_amounts(1.0, 0.60, 0.435, 0.001)
+        # Dengan min amount di bawah stake: 0.99 @ 0.60 lebih baik dari 1.00 @ 0.50.
+        amount, price = fit_order_amounts(1.0, 0.60, 0.435, 0.001, min_amount=0.5)
         self.assertAlmostEqual(price, 0.60)
         self.assertAlmostEqual(amount, 0.99)
 
@@ -190,12 +194,18 @@ class TestLiveBroker(unittest.TestCase):
 
     def test_buy_fits_amounts_on_fine_tick(self):
         # Tick 0.001: SDK akan membulatkan taker ke 5 desimal; amount disesuaikan.
-        self.broker.buy("11", 1.0, 0.60, floor_price=0.505, tick=0.001)
+        self.broker.buy("11", 1.0, 0.60, floor_price=0.40, tick=0.001)
         sent = self.client.orders[-1]
-        self.assertLessEqual(sent["amount"], 1.0)
-        self.assertGreaterEqual(sent["max_price"], 0.505)
+        self.assertAlmostEqual(sent["amount"], 1.0)
+        self.assertAlmostEqual(sent["max_price"], 0.5)
         taker = Decimal(str(sent["amount"])) / Decimal(str(sent["max_price"]))
         self.assertEqual(taker, taker.quantize(Decimal("0.0001")))
+
+    def test_buy_waits_when_no_valid_amount(self):
+        # $1 tidak bisa dipasang di harga ≥ 0.505 tanpa melanggar min $1.
+        with self.assertRaises(LiveWaiting):
+            self.broker.buy("11", 1.0, 0.60, floor_price=0.505, tick=0.001)
+        self.assertEqual(self.client.orders, [])
 
     def test_buy_keeps_amount_on_coarse_tick(self):
         self.broker.buy("11", 1.0, 0.60, floor_price=0.505, tick=0.01)
@@ -414,7 +424,7 @@ class TestLiveEngine(unittest.TestCase):
         with self.assertRaises(LiveWaiting):
             engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.6)
         self.assertEqual(client.orders, [])  # tidak ada order terkirim
-        self.assertEqual(engine.position_for("m1")["status"], "FAILED")
+        self.assertEqual(engine.position_for("m1")["status"], "WAITING")
 
     def test_failed_order_can_retry_same_market(self):
         client = FakeClient(response=rejected())

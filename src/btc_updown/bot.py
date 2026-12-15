@@ -495,9 +495,9 @@ class Bot:
             if not runtime.spec.enabled:
                 continue
             existing = runtime.engine.position_for(market.slug)
-            # FAILED boleh dicoba lagi selama sinyal masih valid; status lain
-            # (OPEN/PENDING/RESTING/UNVERIFIED) mengunci market ini.
-            if existing is not None and existing["status"] != "FAILED":
+            # FAILED/WAITING boleh dicoba lagi selama sinyal masih valid; status
+            # lain (OPEN/PENDING/UNVERIFIED) mengunci market ini.
+            if existing is not None and existing["status"] not in ("FAILED", "WAITING"):
                 continue
             decision = evaluate(
                 closes, ask_for, runtime.spec.max_price,

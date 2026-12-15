@@ -378,24 +378,26 @@ class TestBotFlow(unittest.TestCase):
                 self.calls += 1
                 return 1
 
-        market = make_market()
-        engine = CountingEngine()
-        engine.db.execute(
-            "INSERT INTO positions (account, market_slug, side, odds, stake, shares, entry_ts, status) "
-            "VALUES ('retry', ?, 'Up', 0.5, 1, 0, 0, 'FAILED')",
-            (market.slug,),
-        )
-        engine.db.commit()
-        bot = Bot(
-            Config(),
-            feed=MockFeed(),
-            tg=QuietTelegram(),
-            runtimes=[StrategyRuntime(StrategySpec("R", 20, 2.0, "breakout", 0.60), engine)],
-            market_fn=lambda slug: market,
-            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
-        )
-        bot.tick()
-        self.assertEqual(engine.calls, 1)
+        for status in ("FAILED", "WAITING"):
+            with self.subTest(status=status):
+                market = make_market()
+                engine = CountingEngine()
+                engine.db.execute(
+                    "INSERT INTO positions (account, market_slug, side, odds, stake, shares, entry_ts, status) "
+                    "VALUES ('retry', ?, 'Up', 0.5, 1, 0, 0, ?)",
+                    (market.slug, status),
+                )
+                engine.db.commit()
+                bot = Bot(
+                    Config(),
+                    feed=MockFeed(),
+                    tg=QuietTelegram(),
+                    runtimes=[StrategyRuntime(StrategySpec("R", 20, 2.0, "breakout", 0.60), engine)],
+                    market_fn=lambda slug: market,
+                    odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+                )
+                bot.tick()
+                self.assertEqual(engine.calls, 1)
 
     def test_open_position_still_blocks_market(self):
         class CountingEngine(PaperEngine):
