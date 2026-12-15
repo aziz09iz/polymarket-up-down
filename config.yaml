@@ -35,9 +35,10 @@ strategies:
 trading:
   entry_cutoff_seconds: 30
   settle_fallback_seconds: 600
-  # Akun paper boleh settle pakai harga spot kalau Gamma belum resolved.
-  # Akun live selalu menunggu resolusi resmi.
-  paper_fallback: true
+  # Paper jujur: hanya settle dari resolusi resmi (jangan menebak dari spot).
+  paper_fallback: false
+  # Simulasi jeda taker: baca ulang book sebelum paper fill.
+  paper_latency_seconds: 0.5
 
 market:
   price_provider: binance

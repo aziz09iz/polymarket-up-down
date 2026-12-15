@@ -396,8 +396,36 @@ class Bot:
 
     # -- entry -------------------------------------------------------------
     def enter(self, runtime: StrategyRuntime, market: Market, candle: Candle, decision) -> None:
-        stake = runtime.engine.entry_stake(self.cfg.stake)
         token = market.token_for(decision.side)
+        if not getattr(runtime.engine, "live", False):
+            # Paper jangan "terisi instan": beri jeda seperti taker, lalu baca
+            # ulang book. Kalau ask hilang/naik di luar aturan, batal.
+            latency = self.cfg.paper_latency_seconds
+            if latency > 0:
+                time.sleep(latency)
+                fresh, src = self.odds.entry_ask(market, decision.side)
+                if fresh is None or src == "gamma-mid" or fresh > runtime.spec.max_price:
+                    self.log(
+                        f"[{runtime.spec.name}] entry batal setelah {latency:g}s: "
+                        f"ask {fresh} ({src})"
+                    )
+                    return
+                decision = replace(decision, ask=fresh)
+            depth_fn = getattr(self.odds, "depth_for", None)
+            if depth_fn is not None:
+                depth = depth_fn(token, runtime.spec.max_price)
+                need = (
+                    self.cfg.stake / runtime.spec.max_price
+                    if runtime.spec.max_price
+                    else self.cfg.stake
+                )
+                if depth is not None and depth + 1e-9 < need:
+                    self.log(
+                        f"[{runtime.spec.name}] entry batal: depth {depth:.2f} < {need:.2f}"
+                    )
+                    return
+
+        stake = runtime.engine.entry_stake(self.cfg.stake)
         tick = market.tick_size
         if tick is None and hasattr(self.odds, "tick_for"):
             tick = self.odds.tick_for(token)
@@ -480,15 +508,17 @@ class Bot:
 
         candles = self.feed.closed_candles(self.cfg.candle_limit)
         closes = [c.close for c in candles]
-        ask_cache: dict[str, float | None] = {}
+        ask_cache: dict[str, tuple[float | None, str]] = {}
 
         def ask_for(side: str):
             if side not in ask_cache:
-                ask, _src = self.odds.entry_ask(market, side)
-                if ask is not None and self.cfg.slippage_bps:
-                    ask = min(ask * (1 + self.cfg.slippage_bps / 10_000), 0.99)
-                ask_cache[side] = ask
-            return ask_cache[side]
+                ask_cache[side] = self.odds.entry_ask(market, side)
+            ask, src = ask_cache[side]
+            if src == "gamma-mid":
+                return None  # harga mid bukan harga yang bisa dieksekusi
+            if ask is not None and self.cfg.slippage_bps:
+                ask = min(ask * (1 + self.cfg.slippage_bps / 10_000), 0.99)
+            return ask
 
         skips: dict[tuple[str, str], list[tuple[str, str, float | None]]] = {}
         for runtime in self.runtimes:

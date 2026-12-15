@@ -464,6 +464,52 @@ class TestBotFlow(unittest.TestCase):
         bot.tick()
         self.assertFalse(any("Rekonsiliasi" in m for m in self.tg.messages))
 
+    def test_paper_latency_cancels_when_ask_moves(self):
+        from unittest import mock
+
+        class MovingOdds(MockOdds):
+            def __init__(self, asks):
+                super().__init__(asks)
+                self.calls = 0
+
+            def entry_ask(self, market, side):
+                self.calls += 1
+                if self.calls > 1:  # ask setelah jeda latensi
+                    return 0.9, "clob-ws"
+                return super().entry_ask(market, side)
+
+        market = make_market()
+        runtime = make_runtime()
+        bot = Bot(
+            Config(paper_latency_seconds=0.5),
+            feed=MockFeed(),
+            tg=QuietTelegram(),
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=MovingOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        with mock.patch("btc_updown.bot.time.sleep", lambda _s: None):
+            bot.tick()
+        self.assertIsNone(runtime.engine.position_for(market.slug))
+
+    def test_gamma_mid_is_not_an_entry_price(self):
+        class GammaOdds(MockOdds):
+            def entry_ask(self, market, side):
+                return 0.50, "gamma-mid"
+
+        market = make_market()
+        runtime = make_runtime()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=QuietTelegram(),
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=GammaOdds({"Up": 0.50, "Down": 0.50}),
+        )
+        bot.tick()
+        self.assertIsNone(runtime.engine.position_for(market.slug))
+
     def test_idle_wakes_on_event(self):
         bot = self.make_bot(make_market(), {"Up": 0.5, "Down": 0.5})
         bot._event_driven = True

@@ -90,6 +90,7 @@ class Config:
     entry_cutoff_seconds: int = 30
     settle_fallback_seconds: int = 600
     paper_fallback: bool = True  # akun paper boleh settle pakai spot kalau Gamma telat
+    paper_latency_seconds: float = 0.0  # simulasi jeda taker sebelum paper fill
 
     # Market data
     price_provider: str = "binance"
@@ -165,6 +166,7 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         entry_cutoff_seconds=_int(trading.get("entry_cutoff_seconds"), 30),
         settle_fallback_seconds=_int(trading.get("settle_fallback_seconds"), 600),
         paper_fallback=_as_bool(trading.get("paper_fallback"), True),
+        paper_latency_seconds=_float(trading.get("paper_latency_seconds"), 0.0),
         price_provider=str(market.get("price_provider") or "binance").lower(),
         prefer_websocket=_as_bool(market.get("prefer_websocket"), True),
         ws_stale_seconds=_float(market.get("ws_stale_seconds"), 90.0),
