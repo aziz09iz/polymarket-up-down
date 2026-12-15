@@ -332,14 +332,23 @@ class ClobBookStream:
                         self._cursors.clear()
                         self._resync.clear()
                     need_resync = False
+                    last_rx = time.monotonic()
                     while not self._stop.is_set():
+                        now = time.monotonic()
+                        # Koneksi half-open tidak mengirim close: kalau tidak ada
+                        # pesan/PONG selama 25 detik, reconnect untuk snapshot baru.
+                        if now - last_rx > 25:
+                            break
                         # Server meminta PING tiap 10 detik agar koneksi hidup.
-                        if time.monotonic() - last_ping >= 10:
+                        if now - last_ping >= 10:
                             ws.send("PING")
-                            last_ping = time.monotonic()
+                            last_ping = now
                         try:
                             raw = ws.recv(timeout=1)
                         except TimeoutError:
+                            continue
+                        last_rx = time.monotonic()
+                        if raw == "PONG":
                             continue
                         try:
                             payload = json.loads(raw)
