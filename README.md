@@ -80,11 +80,10 @@ market**. Semua keputusan memakai candle 1m yang sudah **closed**, lalu difilter
 - **`RSI5 mom 60c`** - `rsi-momentum`, RSI 5, threshold 30/70, max odds 60¢
   (`enabled: true`).
 
-Bot menjalankan semua strategi yang `enabled: true`. Di live, semua strategi
-berbagi **satu akun ledger** untuk satu Deposit Wallet: maksimal satu posisi per
-market (tidak ada exposure dobel atau hedge sisi berlawanan), guard rugi harian
-gabungan, dan modal tidak dihitung dobel. Statistik PnL tergabung di akun
-tersebut; daftar strategi tetap terpisah di `/strategy`.
+Bot menjalankan semua strategi yang `enabled: true`. Di live, tiap strategi punya
+**akun ledger sendiri** (atribusi PnL per strategi) dengan modal dialokasikan
+sama rata dari saldo wallet. Batas rugi harian dan jumlah posisi dihitung
+**gabungan** untuk seluruh wallet.
 
 Temuan riset (24-48 jam data historis): varian **momentum/continuation**
 konsisten positif, sedangkan **reversal** (BB reversal, RSI reversal, fade,
@@ -396,9 +395,9 @@ live:
   auto_redeem: false     # nyalakan setelah yakin
 ```
 
-Hanya strategi dengan `enabled: true` yang dijalankan di akun live. Kalau lebih
-dari satu aktif, bot memakai yang pertama dan memberi peringatan (akun live
-dirancang untuk satu strategi). Stake entry live = `min(paper.stake, live.max_stake)`.
+Semua strategi dengan `enabled: true` dijalankan di live, masing-masing dengan
+akun ledger sendiri. Modal dibagi rata antar strategi, dan guard rugi harian
+berlaku gabungan. Stake entry live = `min(paper.stake, live.max_stake)`.
 
 ### 7. Preflight (tidak mengirim order)
 
@@ -482,11 +481,11 @@ Bot ringan (~100-200 MB RAM, CPU hampir idle); pemakaian disk terbesar ada di
 venv `polymarket-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
 Untuk 24/7, pilih lokasi VPS yang tidak ter-geoblock Polymarket.
 
-**Bisa 1 akun menjalankan 2 strategi?** Bisa. Di paper tiap strategi punya akun
-sendiri agar metriknya bisa dibandingkan. Di live, semua strategi yang aktif
-berbagi satu akun (satu Deposit Wallet): `positions` unik per `(akun, market)`
-membuat hanya satu posisi per market, jadi tidak ada exposure dobel atau posisi
-berlawanan arah, dan PnL/win-rate tergabung di akun itu.
+**Bisa 1 wallet menjalankan 2 strategi?** Bisa. Tiap strategi punya akun ledger
+sendiri sehingga PnL/win-rate bisa dibandingkan. Di live, semua strategi memakai
+Deposit Wallet yang sama, jadi exposure bisa menumpuk (maksimal `max_stake` per
+order) dan strategi bisa mengambil sisi berlawanan di market yang sama - guard
+rugi harian dihitung gabungan untuk membatasi risikonya.
 
 ## Catatan & asumsi
 
