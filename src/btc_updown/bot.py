@@ -201,6 +201,37 @@ class Bot:
                     self.log(f"market {slug} aktif={self.market.active} sisa={left}s")
         return self.market
 
+    # -- resting limit orders ---------------------------------------------
+    def sync_resting_orders(self) -> None:
+        """Lacak limit GTC (backup FAK): fill, cancel, atau kedaluwarsa."""
+        for runtime in self.runtimes:
+            fn = getattr(runtime.engine, "sync_resting", None)
+            if fn is None:
+                continue
+            try:
+                events = fn(
+                    cutoff_seconds=self.cfg.entry_cutoff_seconds,
+                    fee_rate=self.cfg.fee_rate if self.cfg.fee_model == "taker" else None,
+                )
+            except Exception as exc:  # noqa: BLE001 - jangan matikan bot
+                self.log("sync resting error:", exc)
+                continue
+            for ev in events:
+                if ev["type"] == "filled":
+                    self.notify(
+                        f"✅ <b>LIMIT TERISI</b>\n"
+                        f"🧠 {esc(runtime.spec.name)}\n"
+                        f"🏦 <code>{esc(ev['market'])}</code>\n"
+                        f"💵 {ev['shares']:.2f} shares · biaya {money(ev['spent'])}",
+                        "entry",
+                    )
+                elif ev["type"] == "cancelled":
+                    self.notify(
+                        f"↩️ <b>Limit dibatalkan</b> · {esc(runtime.spec.name)}\n"
+                        f"🏦 <code>{esc(ev['market'])}</code>",
+                        "skip",
+                    )
+
     # -- settlement --------------------------------------------------------
     def fallback_outcome(self, market: Market, runtime: StrategyRuntime) -> str | None:
         """Perkiraan hasil kalau Gamma belum resolved: harga akhir vs harga pembuka."""
@@ -382,6 +413,17 @@ class Bot:
             return
         if pid is None:
             return
+        pos = runtime.engine.position_for(market.slug)
+        if pos is not None and pos["status"] == "RESTING":
+            self.notify(
+                f"⏳ <b>LIMIT DIPASANG (GTC)</b>\n"
+                f"🧠 {esc(runtime.spec.name)}\n"
+                f"🏦 <code>{esc(market.slug)}</code>\n"
+                f"🎯 {side_label(decision.side)} · {money(stake)} @ {pos['odds']:.3f}\n"
+                f"🆔 <code>{esc(pos['order_id'] or '-')}</code>",
+                "entry",
+            )
+            return
         stats = runtime.engine.stats()
         close_line = f"₿ BTC close {decision.close:,.2f}" if decision.close is not None else "₿ BTC close -"
         if None in (decision.lower, decision.mid, decision.upper):
@@ -409,6 +451,7 @@ class Bot:
     # -- one cycle ---------------------------------------------------------
     def tick(self) -> None:
         self.handle_commands()
+        self.sync_resting_orders()
         self.settle_due()
         self._retry_redeems()
         self.maybe_daily_summary()

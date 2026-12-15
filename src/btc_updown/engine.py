@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS positions (
     bb_upper    REAL,
     bb_lower    REAL,
     status      TEXT NOT NULL DEFAULT 'OPEN',
+    order_id    TEXT,
     exit_ts     INTEGER,
     payout      REAL,
     payout_fee  REAL,
@@ -68,6 +69,9 @@ class PaperEngine:
         self.db.executescript(SCHEMA)
         self._migrate()
         self.db.executescript(INDEXES)
+        cols = [r[1] for r in self.db.execute("PRAGMA table_info(positions)")]
+        if "order_id" not in cols:  # DB lama sebelum limit GTC
+            self.db.execute("ALTER TABLE positions ADD COLUMN order_id TEXT")
         self.db.execute(
             "INSERT OR IGNORE INTO accounts (name, balance, start_balance, created_at) VALUES (?, ?, ?, ?)",
             (account, float(start_balance), float(start_balance), int(time.time())),
