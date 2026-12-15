@@ -335,9 +335,16 @@ class ClobBookStream:
                     last_rx = time.monotonic()
                     while not self._stop.is_set():
                         now = time.monotonic()
-                        # Koneksi half-open tidak mengirim close: kalau tidak ada
-                        # pesan/PONG selama 25 detik, reconnect untuk snapshot baru.
-                        if now - last_rx > 25:
+                        # Koneksi half-open tidak mengirim close. PING dikirim
+                        # tiap 10 detik dan server menjawab PONG, jadi diam >15
+                        # detik berarti PONG hilang -> reconnect (tanpa request
+                        # tambahan, cadence PING tetap sesuai aturan).
+                        if now - last_rx > 15:
+                            print(
+                                time.strftime("%H:%M:%S"),
+                                "[clob-ws] tidak ada data >15s - reconnect",
+                                flush=True,
+                            )
                             break
                         # Server meminta PING tiap 10 detik agar koneksi hidup.
                         if now - last_ping >= 10:
@@ -364,6 +371,11 @@ class ClobBookStream:
                             # snapshot book baru (sesuai spesifikasi resmi).
                             need_resync = bool(self._resync)
                         if need_resync:
+                            print(
+                                time.strftime("%H:%M:%S"),
+                                "[clob-ws] sequence gap - reconnect",
+                                flush=True,
+                            )
                             break
             except Exception:  # noqa: BLE001 - reconnect
                 pass
