@@ -76,13 +76,15 @@ market**. Semua keputusan memakai candle 1m yang sudah **closed**, lalu difilter
 
 `config.yaml`:
 
+- **`BB20x2 60c`** - `breakout`, BB 20 / 2σ, max odds 60¢ (`enabled: true`).
 - **`RSI5 mom 60c`** - `rsi-momentum`, RSI 5, threshold 30/70, max odds 60¢
   (`enabled: true`).
-- **`BB20x2 60c`** - `breakout`, BB 20 / 2σ, max odds 60¢ (`enabled: false`).
 
-Akun live hanya cocok untuk **satu strategi**; bot hanya menjalankan strategi
-yang `enabled: true` (kalau lebih dari satu, yang pertama dipakai dan bot
-memberi peringatan).
+Bot menjalankan semua strategi yang `enabled: true`. Di live, semua strategi
+berbagi **satu akun ledger** untuk satu Deposit Wallet: maksimal satu posisi per
+market (tidak ada exposure dobel atau hedge sisi berlawanan), guard rugi harian
+gabungan, dan modal tidak dihitung dobel. Statistik PnL tergabung di akun
+tersebut; daftar strategi tetap terpisah di `/strategy`.
 
 Temuan riset (24-48 jam data historis): varian **momentum/continuation**
 konsisten positif, sedangkan **reversal** (BB reversal, RSI reversal, fade,
@@ -480,11 +482,11 @@ Bot ringan (~100-200 MB RAM, CPU hampir idle); pemakaian disk terbesar ada di
 venv `polymarket-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
 Untuk 24/7, pilih lokasi VPS yang tidak ter-geoblock Polymarket.
 
-**Bisa 1 akun menjalankan 2 strategi?** Bisa secara teknis, tapi tidak
-disarankan: `positions` unik per `(akun, market)`, jadi dua strategi di akun yang
-sama akan saling memblokir entry di market yang sama, dan statistik PnL/win-rate
-tercampur sehingga tidak bisa dibandingkan. Desain bot ini sengaja **1 akun per
-strategi** agar tiap strategi punya saldo, riwayat, dan metrik sendiri.
+**Bisa 1 akun menjalankan 2 strategi?** Bisa. Di paper tiap strategi punya akun
+sendiri agar metriknya bisa dibandingkan. Di live, semua strategi yang aktif
+berbagi satu akun (satu Deposit Wallet): `positions` unik per `(akun, market)`
+membuat hanya satu posisi per market, jadi tidak ada exposure dobel atau posisi
+berlawanan arah, dan PnL/win-rate tergabung di akun itu.
 
 ## Catatan & asumsi
 
