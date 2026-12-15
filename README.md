@@ -422,7 +422,29 @@ Set `live.auto_redeem: true` **setelah** yakin:
 - [ ] Saldo on-chain cocok dengan ledger bot.
 - [ ] Baru naikkan `max_stake` bertahap.
 
+## Kontrak & alamat (Polygon, chain id 137)
+
+| Kontrak | Alamat |
+|---|---|
+| USDC.e (collateral Polymarket) | `0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174` |
+| Conditional Tokens (CTF) | `0x4D97DCd97eC945f40cF65F87097ACe5EA0476045` |
+| Exchange (CLOB) | `0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E` |
+
+Nilai ini dipakai bot (`redeem.py`, `live.py`) dan diambil dari konfigurasi resmi
+`py-clob-client` (`get_collateral_address`, `get_conditional_address`,
+`get_exchange_address`).
+
+> ⚠️ Polymarket memakai **USDC.e** (`0x2791...`), bukan USDC native Polygon.
+> Kirim USDC.e ke wallet bot; kalau sudah terlanjur punya USDC native, tukar
+> dulu (lewat web Polymarket atau DEX).
+
 ## FAQ
+
+**Spek VPS minimum?** 1 vCPU, 512 MB RAM (1 GB lebih nyaman), disk 5-10 GB,
+Linux dengan Python 3.10+, dan koneksi keluar saja (tidak perlu port terbuka).
+Bot ringan (~100-200 MB RAM, CPU hampir idle); pemakaian disk terbesar ada di
+venv `py-clob-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
+Untuk 24/7, pilih lokasi VPS yang tidak ter-geoblock Polymarket.
 
 **Bisa 1 akun menjalankan 2 strategi?** Bisa secara teknis, tapi tidak
 disarankan: `positions` unik per `(akun, market)`, jadi dua strategi di akun yang
