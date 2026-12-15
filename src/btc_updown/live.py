@@ -19,7 +19,6 @@ import os
 import time
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
-from fractions import Fraction
 
 from .engine import PaperEngine
 from .feeds.polymarket import PolymarketClient
@@ -81,33 +80,6 @@ def floor_to_tick(price: float, tick: float = 0.01) -> float:
 
 def _has_at_most(value: Decimal, places: int) -> bool:
     return value == value.quantize(Decimal(1).scaleb(-places))
-
-
-def resting_size(amount: float, price: float) -> float:
-    """Ukuran shares terbesar ≤ amount/price dengan maker amount ≤ 2 desimal."""
-    price_f = Fraction(str(price))
-    step = (price_f / 100).denominator  # S (dalam 1e-4) agar size*price 2 desimal
-    max_s = int(Decimal(str(amount)) * 10000 / Decimal(str(price)))
-    s = max_s - max_s % step
-    return s / 10000 if s > 0 else 0.0
-
-
-def plan_resting(
-    amount: float,
-    price: float,
-    min_price: float | None = None,
-    tick: float = 0.001,
-) -> tuple[float, float] | None:
-    """(size, harga) untuk limit GTC, atau None kalau tidak ada yang valid."""
-    p = Decimal(str(price))
-    floor_p = Decimal(str(min_price)) if min_price else Decimal("0.01")
-    step = Decimal(str(tick)) if tick else Decimal("0.001")
-    while p >= floor_p:
-        size = resting_size(amount, float(p))
-        if size > 0:
-            return size, float(p)
-        p = (p - step).quantize(step)
-    return None
 
 
 def fit_order_amounts(
@@ -340,40 +312,6 @@ class LiveBroker:
             raise LiveError(f"order ditolak: {reject_reason(resp)}")
         return resp
 
-    def place_resting(
-        self,
-        token_id: str,
-        amount: float,
-        price: float,
-        floor_price: float | None = None,
-        tick: float | None = None,
-    ) -> dict:
-        """Pasang limit BUY GTC sebagai backup saat FAK tidak match."""
-        plan = plan_resting(amount, price, floor_price, tick or 0.001)
-        if plan is None:
-            raise LiveError("tidak ada ukuran limit order yang valid")
-        size, limit_price = plan
-        try:
-            resp = self.client.place_limit_order(
-                asset_id=token_id, price=limit_price, size=size, side="BUY"
-            )
-        except PolymarketError as exc:
-            raise LiveError(f"{type(exc).__name__}: {exc}") from None
-        if getattr(resp, "ok", True) is False:
-            raise LiveError(f"limit ditolak: {reject_reason(resp)}")
-        return {"order_id": str(resp.order_id), "size": size, "price": limit_price}
-
-    def order_state(self, order_id: str) -> dict:
-        order = self.client.get_order(order_id=order_id)
-        return {
-            "matched": float(getattr(order, "size_matched", 0) or 0),
-            "price": float(getattr(order, "price", 0) or 0),
-            "status": str(getattr(order, "status", "") or "").upper(),
-        }
-
-    def cancel_order(self, order_id: str):
-        return self.client.cancel_order(order_id=order_id)
-
     def open_order_ids(self) -> list[str]:
         page = self.client.list_open_orders()
         items = page.iter_items() if hasattr(page, "iter_items") else page
@@ -382,7 +320,8 @@ class LiveBroker:
     def cancel_orphan_orders(self, known: set[str]) -> list[str]:
         """Batalkan order terbuka yang tidak dilacak ledger (mis. setelah crash).
 
-        Order yang cocok dengan baris RESTING dibiarkan berjalan.
+        Bot tidak memakai order GTC, jadi pemanggil biasanya mengirim ``known``
+        kosong: semua order terbuka dibatalkan.
         """
         cancelled = []
         for order_id in self.open_order_ids():
@@ -602,73 +541,6 @@ class LiveEngine(PaperEngine):
         self.db.execute("UPDATE positions SET status = ? WHERE id = ?", (status, pid))
         self.db.commit()
 
-    def _place_resting(
-        self, pid: int, token: str, stake: float, cap: float,
-        floor: float, tick: float | None,
-    ) -> tuple[dict | None, str]:
-        try:
-            info = self.broker.place_resting(
-                token, stake, cap, floor_price=floor, tick=tick
-            )
-        except LiveError as exc:
-            return None, str(exc)
-        self.db.execute(
-            "UPDATE positions SET status = 'RESTING', order_id = ?, odds = ? WHERE id = ?",
-            (info["order_id"], info["price"], pid),
-        )
-        self.db.commit()
-        return info, ""
-
-    def sync_resting(self, cutoff_seconds: int = 30, fee_rate: float | None = None) -> list[dict]:
-        """Lacak limit GTC: catat fill, batalkan sisa, atau buang saat cutoff."""
-        rows = self.db.execute(
-            "SELECT * FROM positions WHERE account = ? AND status = 'RESTING' "
-            "AND order_id IS NOT NULL ORDER BY id",
-            (self.account,),
-        ).fetchall()
-        events: list[dict] = []
-        now = time.time()
-        for pos in rows:
-            slug = pos["market_slug"]
-            suffix = slug.rsplit("-", 1)[-1]
-            deadline = int(suffix) + 300 - cutoff_seconds if suffix.isdigit() else None
-            try:
-                state = self.broker.order_state(pos["order_id"])
-            except Exception as exc:  # noqa: BLE001 - order bisa sudah tidak ada
-                events.append({"type": "error", "market": slug, "error": str(exc)[:120]})
-                continue
-            matched, price = state["matched"], state["price"]
-            expired = deadline is not None and now >= deadline
-            terminal = state["status"] in (
-                "CANCELED", "CANCELLED", "EXPIRED", "FILLED", "MATCHED",
-            )
-            if matched > 0 and price > 0:
-                try:  # sisa order tidak dilanjutkan
-                    self.broker.cancel_order(pos["order_id"])
-                except Exception:  # noqa: BLE001 - mungkin sudah selesai
-                    pass
-                try:  # angka terakhir setelah cancel
-                    latest = self.broker.order_state(pos["order_id"])
-                    if latest["matched"] > matched:
-                        matched, price = latest["matched"], latest["price"]
-                except Exception:  # noqa: BLE001
-                    pass
-                spent = matched * price
-                fee = round(matched * fee_rate * price * (1 - price), 6) if fee_rate else 0.0
-                self._apply_fill(pos["id"], spent, matched, fee=fee)
-                events.append(
-                    {"type": "filled", "market": slug, "shares": matched, "spent": spent}
-                )
-            elif expired or terminal:
-                if expired:
-                    try:
-                        self.broker.cancel_order(pos["order_id"])
-                    except Exception:  # noqa: BLE001
-                        pass
-                self._set_status(pos["id"], "FAILED")
-                events.append({"type": "cancelled", "market": slug})
-        return events
-
     def _apply_fill(self, pid: int, spent: float, shares: float, fee: float = 0.0) -> None:
         effective_odds = spent / shares
         self.db.execute(
@@ -714,14 +586,9 @@ class LiveEngine(PaperEngine):
         cap = min(float(kwargs.get("max_price") or ask), 0.99)
         try:
             response = self.broker.buy(token, stake, cap, floor_price=ask, tick=tick)
-        except LiveNoFill as exc:
-            # Backup: pasang limit GTC yang menunggu di book.
-            info, limit_error = self._place_resting(pid, token, stake, cap, ask, tick)
-            if info is not None:
-                return pid
-            self._set_status(pid, "FAILED")
-            raise LiveError(f"{exc} (backup limit gagal: {limit_error})") from None
         except Exception:
+            # FAILED tidak mengunci market: Bot mengevaluasi ulang tiap tick dan
+            # akan mencoba lagi selama sinyal masih valid.
             self._set_status(pid, "FAILED")
             raise
 

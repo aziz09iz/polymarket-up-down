@@ -70,7 +70,7 @@ class PaperEngine:
         self._migrate()
         self.db.executescript(INDEXES)
         cols = [r[1] for r in self.db.execute("PRAGMA table_info(positions)")]
-        if "order_id" not in cols:  # DB lama sebelum limit GTC
+        if "order_id" not in cols:  # DB lama (kolom audit order)
             self.db.execute("ALTER TABLE positions ADD COLUMN order_id TEXT")
         self.db.execute(
             "INSERT OR IGNORE INTO accounts (name, balance, start_balance, created_at) VALUES (?, ?, ?, ?)",

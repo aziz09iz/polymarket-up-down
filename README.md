@@ -419,9 +419,10 @@ Bot akan: preflight → alert "LIVE TRADING AKTIF" → jalankan strategi dengan 
 `LIVE <nama strategi>` → order market FAK (isi atau batal) lewat CLOB. Saldo
 ledger live dimulai dari saldo pUSD sebenarnya di wallet.
 
-Kalau FAK tidak mendapat match, bot memasang **limit GTC** di harga cap sebagai
-backup. Limit dilacak tiap tick (fill parsial dicatat ke ledger), dan sisa order
-dibatalkan otomatis saat `entry_cutoff_seconds` atau akhir market.
+Kalau FAK tidak mendapat match, entry ditandai `FAILED` dan bot mengawasi market
+itu secara realtime: selama sinyal strategi masih valid dan odds kembali ≤
+`max_price`, order dicoba lagi di tick berikutnya. Order GTC/limit tidak dipakai,
+dan semua order terbuka yang tersisa dibatalkan saat bot start.
 
 ### 9. Redeem otomatis (opsional)
 

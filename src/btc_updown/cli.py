@@ -213,26 +213,22 @@ def run_live(cfg, tg, args) -> int:
         group.register(engine)
         runtimes.append(StrategyRuntime(spec, engine))
 
-    # Restart=always: order GTC yang tidak dilacak ledger (mis. setelah crash)
-    # dibatalkan supaya tidak terisi tanpa sepengetahuan bot.
-    known_orders = {
-        str(row["order_id"])
-        for runtime in runtimes
-        for row in runtime.engine.db.execute(
-            "SELECT order_id FROM positions WHERE status = 'RESTING' AND order_id IS NOT NULL"
-        )
-    }
+    # Restart=always: bot tidak memakai order GTC lagi, jadi semua order
+    # terbuka yang tersisa (mis. setelah crash) dibatalkan saat startup.
     try:
-        orphans = broker.cancel_orphan_orders(known_orders)
+        orphans = broker.cancel_orphan_orders(set())
     except Exception as exc:  # noqa: BLE001 - jangan blok startup
         print(f"⚠️ gagal rekonsiliasi order terbuka: {exc}")
         orphans = []
     if orphans:
-        print(f"↩️ {len(orphans)} order GTC yatim dibatalkan saat startup")
+        print(f"↩️ {len(orphans)} order terbuka yatim dibatalkan saat startup")
         tg.send(
-            f"↩️ <b>{len(orphans)} order GTC yatim dibatalkan saat startup</b>\n"
+            f"↩️ <b>{len(orphans)} order terbuka yatim dibatalkan saat startup</b>\n"
             + "\n".join(f"<code>{order_id}</code>" for order_id in orphans[:5])
         )
+    for runtime in runtimes:  # baris RESTING lama tidak dilacak lagi
+        runtime.engine.db.execute("UPDATE positions SET status = 'FAILED' WHERE status = 'RESTING'")
+        runtime.engine.db.commit()
 
     stake = min(cfg.stake, limits.max_stake)
     bot = Bot(cfg, tg=tg, runtimes=runtimes, verbose=args.verbose, settings_path=args.config)

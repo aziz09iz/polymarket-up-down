@@ -15,7 +15,6 @@ from btc_updown.live import (
     fit_order_amounts,
     floor_to_tick,
     parse_fill,
-    plan_resting,
     reject_reason,
 )
 from btc_updown.models import Market
@@ -133,15 +132,6 @@ class TestFitOrderAmounts(unittest.TestCase):
         amount, price = fit_order_amounts(1.0, 0.60, 0.435, 0.001)
         self.assertAlmostEqual(price, 0.60)
         self.assertAlmostEqual(amount, 0.99)
-
-
-class TestPlanResting(unittest.TestCase):
-    def test_size_keeps_maker_at_2_decimals(self):
-        size, price = plan_resting(1.0, 0.6, 0.435, 0.001)
-        self.assertAlmostEqual(price, 0.6)
-        self.assertAlmostEqual(size, 1.65)
-        maker = Decimal(str(size)) * Decimal(str(price))
-        self.assertEqual(maker, maker.quantize(Decimal("0.01")))
 
 
 class TestFloorToTick(unittest.TestCase):
@@ -417,64 +407,15 @@ class TestLiveEngine(unittest.TestCase):
         engine.open_position("m1", "Up", 0.55, 5.0, token="22")
         self.assertEqual(client.orders[-1]["asset_id"], "22")
 
-    def test_no_fill_marks_failed_when_resting_fails(self):
+    def test_no_fill_marks_failed_and_raises_no_fill(self):
         class NoBook(FakeClient):
             def place_market_order(self, **kw):
                 raise LiveNoFill("no orders found to match")
 
-            def place_limit_order(self, **kw):
-                raise LiveError("limit ditolak")
-
         _c, engine = self.make(client=NoBook())
-        with self.assertRaises(LiveError) as ctx:
+        with self.assertRaises(LiveNoFill):
             engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60)
-        self.assertIn("backup limit gagal", str(ctx.exception))
         self.assertEqual(engine.position_for("m1")["status"], "FAILED")
-
-    def test_resting_limit_placed_when_fak_no_fill(self):
-        class NoBook(FakeClient):
-            def place_market_order(self, **kw):
-                raise LiveNoFill("no match")
-
-        client = NoBook()
-        _c, engine = self.make(client=client)
-        pid = engine.open_position("m1", "Up", 0.5, 1.0, max_price=0.6, tick=0.001)
-        self.assertIsNotNone(pid)
-        pos = engine.position_for("m1")
-        self.assertEqual(pos["status"], "RESTING")
-        self.assertEqual(pos["order_id"], "lim-1")
-        self.assertAlmostEqual(client.limit_orders[-1]["size"], 1.65)
-        self.assertAlmostEqual(client.limit_orders[-1]["price"], 0.6)
-
-    def test_resting_fill_recorded(self):
-        class NoBook(FakeClient):
-            def place_market_order(self, **kw):
-                raise LiveNoFill("no match")
-
-        client = NoBook()
-        _c, engine = self.make(client=client)
-        engine.open_position("m1", "Up", 0.5, 1.0, max_price=0.6, tick=0.001)
-        client.order = {"size_matched": "1.65", "price": "0.6", "status": "LIVE"}
-        events = engine.sync_resting()
-        self.assertEqual(events[0]["type"], "filled")
-        pos = engine.position_for("m1")
-        self.assertEqual(pos["status"], "OPEN")
-        self.assertAlmostEqual(pos["shares"], 1.65)
-        self.assertIn("lim-1", client.cancelled)
-
-    def test_resting_cancelled_at_cutoff(self):
-        class NoBook(FakeClient):
-            def place_market_order(self, **kw):
-                raise LiveNoFill("no match")
-
-        slug = f"btc-updown-5m-{int(time.time()) - 400}"
-        client = NoBook()
-        _c, engine = self.make(client=client)
-        engine.open_position(slug, "Up", 0.5, 1.0, max_price=0.6, tick=0.001)
-        client.order = {"size_matched": "0", "price": "0.6", "status": "LIVE"}
-        events = engine.sync_resting(cutoff_seconds=30)
-        self.assertEqual(events[0]["type"], "cancelled")
-        self.assertEqual(engine.position_for(slug)["status"], "FAILED")
 
     def test_unverified_fill_keeps_row_for_reconcile(self):
         client = FakeClient(
