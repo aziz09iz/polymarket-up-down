@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import NormalDist, pstdev
 
 from .feeds.http import HttpError, get_json
 from .feeds.polymarket import PolymarketClient, aligned_start
@@ -122,6 +123,8 @@ class Variant:
     vol_mult: float = 1.5  # volume candle harus > vol_mult x rata-rata
     width_min: float = 0.0  # lebar BB minimum (% harga) untuk bb-width
     width_max: float = 999.0  # lebar BB maksimum (% harga)
+    edge_min: float = 0.05  # ambang edge untuk mode edge-z
+    fee_rate: float = 0.05  # taker fee BTC 5m/15m (docs Polymarket)
 
 
 DEFAULT_VARIANTS = [
@@ -178,6 +181,21 @@ def extra_variants() -> list[Variant]:
     for period in (5, 10, 20):
         for mp in (0.60, 1.01):
             out.append(Variant(f"ROC{period} {'60c' if mp < 1 else 'nolim'}", period, 2.0, "roc-mom", mp))
+    return out
+
+
+def edge_variants() -> list[Variant]:
+    """Scan sinyal edge berbasis probabilitas (z-score harga vs pembuka window)."""
+    out = []
+    for vol in (15, 30, 60):
+        for emin in (0.0, 0.03, 0.05, 0.10):
+            out.append(
+                Variant(
+                    f"EdgeZ vol{vol} min{emin:.2f}",
+                    20, 2.0, "edge-z", 1.01,
+                    vol_period=vol, edge_min=emin,
+                )
+            )
     return out
 
 
@@ -340,7 +358,13 @@ def iter_candidates(
 def candidate_markets(candles: list[Candle], variants: list[Variant], cutoff: int = 30) -> set[str]:
     out: set[str] = set()
     for variant in variants:
-        for slug, _candle, _side, _bands in iter_candidates(candles, variant, cutoff):
+        # edge-z dievaluasi di simulate_edge: semua market adalah kandidat.
+        v = (
+            Variant(variant.name, mode="always-up", max_price=1.01)
+            if variant.mode == "edge-z"
+            else variant
+        )
+        for slug, _candle, _side, _bands in iter_candidates(candles, v, cutoff):
             out.add(slug)
     return out
 
@@ -397,6 +421,87 @@ class VariantResult:
         }
 
 
+def price_sigma(closes: list[float], period: int = 30) -> float | None:
+    """Std dev perubahan harga 1m (satuan harga) dari ``period`` candle terakhir."""
+    if len(closes) < period + 1:
+        return None
+    diffs = [closes[i] - closes[i - 1] for i in range(len(closes) - period, len(closes))]
+    sigma = pstdev(diffs)
+    return sigma if sigma > 0 else None
+
+
+def simulate_edge(
+    candles: list[Candle],
+    data: dict[str, MarketData],
+    variant: Variant,
+    stake: float,
+    cutoff: int = 30,
+    start: int | None = None,
+    end: int | None = None,
+) -> VariantResult:
+    """Entry berbasis edge probabilitas (z-score) vs harga kontrak.
+
+    p_up = P(close akhir ≥ pembuka window) dengan asumsi random walk dari
+    posisi sekarang, memakai sigma 1m. Edge = p - harga - fee taker. Entry
+    hanya kalau edge ≥ ``variant.edge_min``.
+    """
+    result = VariantResult(variant)
+    by_ts = {c.ts: i for i, c in enumerate(candles)}
+    done: set[str] = set()
+    closes: list[float] = []
+    for i, candle in enumerate(candles):
+        closes.append(candle.close)
+        start_market = aligned_start(candle.ts)
+        end_market = start_market + 300
+        close_ts = candle.ts + 60
+        if close_ts > end_market - cutoff:
+            continue
+        if start is not None and close_ts < start:
+            continue
+        if end is not None and close_ts >= end:
+            continue
+        slug = f"btc-updown-5m-{start_market}"
+        if slug in done:
+            continue
+        market = data.get(slug)
+        if market is None or market.resolved is None:
+            continue
+        open_idx = by_ts.get(start_market)
+        if open_idx is None or open_idx >= i:
+            continue
+        minutes = (end_market - close_ts) / 60.0
+        sigma = price_sigma(closes, variant.vol_period)
+        if sigma is None or minutes <= 0:
+            continue
+        z = (candle.close - candles[open_idx].open) / (sigma * minutes**0.5)
+        p_up = NormalDist().cdf(z)
+        ask_up = price_at(market.history.get(UP, []), close_ts)
+        ask_down = price_at(market.history.get(DOWN, []), close_ts)
+        if ask_up is None or ask_down is None or not (0 < ask_up < 1 and 0 < ask_down < 1):
+            result.missing += 1
+            continue
+        fee = variant.fee_rate
+        edge_up = p_up - ask_up - fee * ask_up * (1 - ask_up)
+        edge_down = (1 - p_up) - ask_down - fee * ask_down * (1 - ask_down)
+        if edge_up >= edge_down:
+            side, edge, odds = UP, edge_up, ask_up
+        else:
+            side, edge, odds = DOWN, edge_down, ask_down
+        if edge < variant.edge_min:
+            result.skips += 1
+            continue
+        won = side == market.resolved
+        shares = stake / odds
+        result.trades.append(
+            Trade(
+                slug, side, odds, market.resolved, won,
+                shares - stake if won else -stake, stake, close_ts,
+            )
+        )
+        done.add(slug)
+    return result
+
+
 def simulate(
     candles: list[Candle],
     data: dict[str, MarketData],
@@ -406,6 +511,8 @@ def simulate(
     start: int | None = None,
     end: int | None = None,
 ) -> VariantResult:
+    if variant.mode == "edge-z":
+        return simulate_edge(candles, data, variant, stake, cutoff, start, end)
     result = VariantResult(variant)
     done: set[str] = set()
     for slug, candle, side, _bands in iter_candidates(candles, variant, cutoff, start, end):
@@ -667,8 +774,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--sleep", type=float, default=0.15, help="jeda antar request ke CLOB/Gamma")
     parser.add_argument("--max-markets", type=int, default=0, help="batasi jumlah market (0 = semua)")
-    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "all"], default="default",
-                        help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), all")
+    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "edge", "all"], default="default",
+                        help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), edge (z-score), all")
     parser.add_argument("--csv", default="", help="simpan daftar trade ke CSV")
     parser.add_argument("--cache", default="", help="file cache data market (JSON) agar iterasi cepat")
     parser.add_argument("--walk-forward", action="store_true",
@@ -685,7 +792,9 @@ def main(argv: list[str] | None = None) -> int:
         "rsi-bb": rsi_bb_variants(),
         "extra": extra_variants(),
         "research": research_variants(),
-        "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants() + research_variants(),
+        "edge": edge_variants(),
+        "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
+        + research_variants() + edge_variants(),
     }[args.preset]
     variants = list(variants)
     if not args.no_baseline and not any(v.mode == "always-up" for v in variants):

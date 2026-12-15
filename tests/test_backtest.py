@@ -46,6 +46,32 @@ class TestWidthRegime(unittest.TestCase):
         self.assertTrue(list(iter_candidates(ramp(), variant)))
 
 
+class TestEdgeSignal(unittest.TestCase):
+    def _candles(self):
+        closes = [100.0, 100.4, 101.9, 102.1, 104.0]
+        return [Candle(i * 60, c, c, c, c) for i, c in enumerate(closes)]
+
+    def _data(self, up_odds):
+        hist = {
+            "Up": [(0, up_odds), (60, up_odds), (120, up_odds)],
+            "Down": [(0, 1 - up_odds), (60, 1 - up_odds), (120, 1 - up_odds)],
+        }
+        return {"btc-updown-5m-0": MarketData("btc-updown-5m-0", 0, 300, "Up", hist)}
+
+    def test_enters_when_probability_beats_price(self):
+        variant = Variant("e", 20, 2.0, "edge-z", 1.01, vol_period=3, edge_min=0.05)
+        res = simulate(self._candles(), self._data(0.30), variant, 10.0)
+        self.assertEqual(len(res.trades), 1)
+        self.assertEqual(res.trades[0].side, "Up")
+        self.assertTrue(res.trades[0].won)
+
+    def test_skips_when_price_already_high(self):
+        variant = Variant("e", 20, 2.0, "edge-z", 1.01, vol_period=3, edge_min=0.05)
+        res = simulate(self._candles(), self._data(0.995), variant, 10.0)
+        self.assertEqual(res.trades, [])
+        self.assertGreater(res.skips, 0)
+
+
 class TestCache(unittest.TestCase):
     def test_roundtrip(self):
         data = {"m1": MarketData("m1", 0, 300, "Up", {"Up": [(0, 0.5), (60, 0.6)]})}
