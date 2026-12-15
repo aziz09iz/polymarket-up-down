@@ -8,6 +8,8 @@ from btc_updown.live import (
     LiveEngine,
     LiveError,
     LiveLimits,
+    LiveNoFill,
+    ceil_to_tick,
     floor_to_tick,
     parse_fill,
     reject_reason,
@@ -100,6 +102,11 @@ class TestFloorToTick(unittest.TestCase):
     def test_finer_tick(self):
         self.assertAlmostEqual(floor_to_tick(0.5559, 0.001), 0.555)
 
+    def test_ceil_never_undercuts_ask(self):
+        self.assertAlmostEqual(ceil_to_tick(0.5499999), 0.55)
+        self.assertAlmostEqual(ceil_to_tick(0.55), 0.55)
+        self.assertAlmostEqual(ceil_to_tick(0.551), 0.56)
+
 
 class TestLiveBroker(unittest.TestCase):
     def setUp(self):
@@ -135,9 +142,23 @@ class TestLiveBroker(unittest.TestCase):
         broker = LiveBroker(LiveLimits(), client=Book(), market_client=FakeMarkets())
         self.assertAlmostEqual(broker.best_ask("11"), 0.55)
 
-    def test_buy_floors_max_price(self):
-        self.broker.buy("11", 1.0, 0.556)
+    def test_buy_rounds_max_price_up(self):
+        self.broker.buy("11", 1.0, 0.5499999)
         self.assertAlmostEqual(self.client.orders[-1]["max_price"], 0.55)
+
+    def test_no_match_is_classified_as_no_fill(self):
+        from polymarket import PolymarketError
+
+        class NoMatch(FakeClient):
+            def place_market_order(self, **kw):
+                raise PolymarketError(
+                    "no orders found to match with FAK order. FAK orders are "
+                    "partially filled or killed if no match is found."
+                )
+
+        broker = LiveBroker(LiveLimits(), client=NoMatch())
+        with self.assertRaises(LiveNoFill):
+            broker.buy("11", 1.0, 0.55)
 
     def test_buy_places_order(self):
         self.broker.buy("11", 2.0, 0.55)

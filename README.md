@@ -25,7 +25,7 @@ sebelum mengaktifkannya.
 - **Akun seperti akun asli**: kas berkurang saat entry (stake + fee), shares,
   payout 1 per share, fee taker resmi Polymarket, exposure/equity, riwayat harian.
 - **Settlement** dari hasil resmi Gamma; akun paper boleh memakai fallback spot.
-- **Live (opt-in)** via SDK resmi: order market FOK, guardrail stake / rugi
+- **Live (opt-in)** via SDK resmi: order market FAK, guardrail stake / rugi
   harian / jumlah posisi, redeem gasless lewat relayer.
 - **Telegram (HTML + emoji)**: alert entry/skip/settle/signal/error, ringkasan
   harian, dan command interaktif.
@@ -282,7 +282,7 @@ tiap POLL_SECONDS:
        └─► CLOB WS subscribe token Up/Down (odds real-time)
   candle BTC 1m     ──► Binance WS ──(stale/putus)──► REST Binance/OKX/Coinbase
   tiap strategi     ──► sinyal (BB / RSI / follow / ...) ──► odds ≤ max_price?
-       └─► buka posisi (paper / live FOK) ──► alert Telegram
+       └─► buka posisi (paper / live FAK) ──► alert Telegram
 ```
 
 ## Integrasi sebagai library
@@ -414,7 +414,7 @@ python -m btc_updown --live
 ```
 
 Bot akan: preflight → alert "LIVE TRADING AKTIF" → jalankan strategi dengan akun
-`LIVE <nama strategi>` → order market FOK (isi atau batal) lewat CLOB. Saldo
+`LIVE <nama strategi>` → order market FAK (isi atau batal) lewat CLOB. Saldo
 ledger live dimulai dari saldo pUSD sebenarnya di wallet.
 
 ### 9. Redeem otomatis (opsional)

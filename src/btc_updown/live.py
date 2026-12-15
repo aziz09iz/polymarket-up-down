@@ -18,7 +18,7 @@ flag ``--live``.
 import os
 import time
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from .engine import PaperEngine
 from .feeds.polymarket import PolymarketClient
@@ -40,6 +40,14 @@ class LiveError(ValueError):
     Turunan ``ValueError`` supaya Bot dapat menanganinya lewat jalur yang sama
     dengan kegagalan entry paper (notifikasi error, bot tetap hidup).
     """
+
+    kind = "error"
+
+
+class LiveNoFill(LiveError):
+    """Order tidak mendapat match (likuiditas habis/bergeser) - bukan error."""
+
+    kind = "no_fill"
 
 
 @dataclass
@@ -67,6 +75,19 @@ def floor_to_tick(price: float, tick: float = 0.01) -> float:
     if step <= 0:
         return price
     steps = (Decimal(str(price)) / step).to_integral_value(rounding=ROUND_DOWN)
+    return float(steps * step)
+
+
+def ceil_to_tick(price: float, tick: float = 0.01) -> float:
+    """Bulatkan harga ke atas ke grid tick.
+
+    Dipakai untuk ``max_price`` order beli: kalau dibulatkan ke bawah, harga
+    ask yang diamati bisa berada di atas batas dan order tidak dapat match.
+    """
+    step = Decimal(str(tick))
+    if step <= 0:
+        return price
+    steps = (Decimal(str(price)) / step).to_integral_value(rounding=ROUND_UP)
     return float(steps * step)
 
 
@@ -209,7 +230,7 @@ class LiveBroker:
         """
         if amount > self.limits.max_stake:
             raise LiveError(f"stake {amount} melebihi batas live {self.limits.max_stake}")
-        price = floor_to_tick(price)
+        price = ceil_to_tick(price)
         if not (0 < price < 1):
             raise LiveError(f"harga tidak valid: {price}")
         try:
@@ -220,7 +241,10 @@ class LiveBroker:
                 max_price=price,
                 order_type="FAK",
             )
-        except PolymarketError as exc:  # SDK: FOK tidak terisi, allowance, rate limit, dll.
+        except PolymarketError as exc:  # SDK: tidak match, allowance, rate limit, dll.
+            text = str(exc).lower()
+            if "no orders found to match" in text or "couldn't be fully filled" in text:
+                raise LiveNoFill(f"{type(exc).__name__}: {exc}") from None
             raise LiveError(f"{type(exc).__name__}: {exc}") from None
         if getattr(resp, "ok", True) is False:
             raise LiveError(f"order ditolak: {reject_reason(resp)}")

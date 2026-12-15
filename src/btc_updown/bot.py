@@ -351,7 +351,11 @@ class Bot:
                 fee_bps=self.cfg.fee_bps,
             )
         except ValueError as exc:
-            self.notify(f"⚠️ Gagal entry ({esc(runtime.spec.name)}): {esc(exc)}", "error")
+            if getattr(exc, "kind", None) == "no_fill":
+                # Likuiditas bergeser/habis: bukan error, coba lagi tick berikutnya.
+                self.notify(f"⏭️ Entry tidak terisi ({esc(runtime.spec.name)}): {esc(exc)}", "skip")
+            else:
+                self.notify(f"⚠️ Gagal entry ({esc(runtime.spec.name)}): {esc(exc)}", "error")
             return
         if pid is None:
             return
