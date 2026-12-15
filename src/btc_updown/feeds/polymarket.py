@@ -169,19 +169,59 @@ def apply_clob_message(
     asks: dict[str, dict[float, float]],
     msg: dict,
     ticks: dict[str, float] | None = None,
-) -> None:
-    """Update state order book dari satu pesan CLOB market channel."""
+    cursors: dict[str, tuple[str, int]] | None = None,
+    resync: set[str] | None = None,
+) -> set[str]:
+    """Update state order book dari satu pesan CLOB market channel.
+
+    ``cursors`` menyimpan ``(epoch, seq)`` per asset dan ``resync`` asset yang
+    book-nya tidak bisa dipercaya lagi (gap sequence / epoch berubah). Return
+    asset yang perlu resync; pemanggil yang mengirim unsubscribe/subscribe
+    atau reconnect.
+    """
+    need: set[str] = set()
     if not isinstance(msg, dict):
-        return
+        return need
     etype = msg.get("event_type")
     if etype == "price_change":
         # Format sejak Sep 2025: price_changes[] berisi asset_id per level;
         # tidak ada asset_id di level atas pesan.
         for change in msg.get("price_changes") or []:
             asset = str(change.get("asset_id") or "")
-            if not asset or str(change.get("side", "")).upper() != "SELL":
-                continue  # SELL = sisi ask
-            book = asks.setdefault(asset, {})
+            if not asset or (resync is not None and asset in resync):
+                continue
+            if cursors is not None:
+                if asset not in asks:
+                    continue  # belum ada snapshot book - entry dibuang
+                epoch = str(change.get("epoch") or "")
+                seq = change.get("seq")
+                cursor = cursors.get(asset)
+                if not epoch:
+                    # Entry tanpa sequence hanya boleh dipakai kalau cursor juga
+                    # belum sequenced (mis. setelah snapshot).
+                    if cursor and cursor[0]:
+                        need.add(asset)
+                        asks.pop(asset, None)
+                        continue
+                elif cursor is None or not cursor[0]:
+                    cursors[asset] = (epoch, int(seq or 0))
+                elif cursor[0] != epoch:
+                    need.add(asset)
+                    asks.pop(asset, None)
+                    continue
+                elif seq is not None and int(seq) <= cursor[1]:
+                    continue  # duplikat
+                elif seq is not None and int(seq) == cursor[1] + 1:
+                    cursors[asset] = (epoch, int(seq))
+                else:
+                    need.add(asset)
+                    asks.pop(asset, None)
+                    continue
+            if str(change.get("side", "")).upper() != "SELL":
+                continue  # SELL = sisi ask (cursor tetap maju di atas)
+            book = asks.get(asset)
+            if book is None:
+                continue  # tanpa snapshot book, entry tidak bisa dipakai
             try:
                 price = float(change["price"])
                 size = float(change.get("size", 0))
@@ -191,11 +231,13 @@ def apply_clob_message(
                 book.pop(price, None)
             else:
                 book[price] = size
-        return
+        if resync is not None:
+            resync.update(need)
+        return need
 
     asset = str(msg.get("asset_id") or "")
     if not asset:
-        return
+        return need
     if etype == "tick_size_change" and ticks is not None:
         try:
             ticks[asset] = float(msg["new_tick_size"])
@@ -203,6 +245,15 @@ def apply_clob_message(
             pass
         return
     if etype == "book":
+        epoch = str(msg.get("epoch") or "")
+        seq = int(msg.get("seq") or 0)
+        if cursors is not None:
+            cursor = cursors.get(asset)
+            if epoch and cursor and cursor[0] == epoch and seq < cursor[1]:
+                return need  # book lebih lama dari cursor - abaikan
+            cursors[asset] = (epoch, seq)
+            if resync is not None:
+                resync.discard(asset)
         book: dict[float, float] = {}
         for level in msg.get("asks") or []:
             try:
@@ -215,6 +266,7 @@ def apply_clob_message(
                 ticks[asset] = float(msg["tick_size"])
             except (TypeError, ValueError):
                 pass
+    return need
 
 
 class ClobBookStream:
@@ -225,6 +277,8 @@ class ClobBookStream:
         self._lock = threading.Lock()
         self._asks: dict[str, dict[float, float]] = {}
         self._ticks: dict[str, float] = {}
+        self._cursors: dict[str, tuple[str, int]] = {}  # (epoch, seq) per asset
+        self._resync: set[str] = set()
         self._tokens: tuple[str, ...] = ()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -275,6 +329,9 @@ class ClobBookStream:
                     with self._lock:
                         self._asks.clear()  # book lama tidak valid setelah reconnect
                         self._ticks.clear()
+                        self._cursors.clear()
+                        self._resync.clear()
+                    need_resync = False
                     while not self._stop.is_set():
                         # Server meminta PING tiap 10 detik agar koneksi hidup.
                         if time.monotonic() - last_ping >= 10:
@@ -291,7 +348,14 @@ class ClobBookStream:
                         messages = payload if isinstance(payload, list) else [payload]
                         with self._lock:
                             for msg in messages:
-                                apply_clob_message(self._asks, msg, self._ticks)
+                                apply_clob_message(
+                                    self._asks, msg, self._ticks, self._cursors, self._resync
+                                )
+                            # Gap sequence / epoch berubah: reconnect agar dapat
+                            # snapshot book baru (sesuai spesifikasi resmi).
+                            need_resync = bool(self._resync)
+                        if need_resync:
+                            break
             except Exception:  # noqa: BLE001 - reconnect
                 pass
             finally:
@@ -300,6 +364,8 @@ class ClobBookStream:
                 with self._lock:
                     self._asks.clear()  # jangan pakai book basi setelah putus
                     self._ticks.clear()
+                    self._cursors.clear()
+                    self._resync.clear()
             if self._stop.wait(backoff):
                 return
             backoff = min(backoff * 2, 30)

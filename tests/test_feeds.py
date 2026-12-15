@@ -92,7 +92,8 @@ class TestClobMessages(unittest.TestCase):
             },
         )
         self.assertEqual(asks["A"], {0.59: 10.0})
-        self.assertEqual(asks["B"], {0.72: 7.0})
+        # B belum punya snapshot book -> entry-nya dibuang.
+        self.assertNotIn("B", asks)
 
     def test_price_change_ignores_old_format(self):
         # Tanpa price_changes[] tidak ada yang dibuang/diubah.
@@ -112,6 +113,91 @@ class TestClobMessages(unittest.TestCase):
             ticks,
         )
         self.assertEqual(ticks["A"], 0.001)
+
+    def test_sequencing_contiguous_applies(self):
+        asks, cursors, resync = {"A": {0.60: 10.0}}, {"A": ("e1", 5)}, set()
+        apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.61", "size": "5", "side": "SELL", "epoch": "e1", "seq": 6},
+            ]},
+            None, cursors, resync,
+        )
+        self.assertEqual(asks["A"][0.61], 5.0)
+        self.assertEqual(cursors["A"], ("e1", 6))
+        self.assertEqual(resync, set())
+
+    def test_sequencing_gap_triggers_resync(self):
+        asks, cursors, resync = {"A": {0.60: 10.0}}, {"A": ("e1", 5)}, set()
+        need = apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.61", "size": "5", "side": "SELL", "epoch": "e1", "seq": 8},
+            ]},
+            None, cursors, resync,
+        )
+        self.assertIn("A", need)
+        self.assertNotIn("A", asks)
+
+    def test_sequencing_duplicate_ignored(self):
+        asks, cursors, resync = {"A": {0.60: 10.0}}, {"A": ("e1", 5)}, set()
+        apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.61", "size": "5", "side": "SELL", "epoch": "e1", "seq": 5},
+            ]},
+            None, cursors, resync,
+        )
+        self.assertNotIn(0.61, asks["A"])
+
+    def test_sequencing_buy_side_advances_cursor(self):
+        asks, cursors, resync = {"A": {0.60: 10.0}}, {"A": ("e1", 5)}, set()
+        apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.59", "size": "5", "side": "BUY", "epoch": "e1", "seq": 6},
+            ]},
+            None, cursors, resync,
+        )
+        self.assertEqual(cursors["A"], ("e1", 6))
+        self.assertNotIn(0.59, asks["A"])
+
+    def test_sequencing_epoch_change_resyncs(self):
+        asks, cursors, resync = {"A": {0.60: 10.0}}, {"A": ("e1", 5)}, set()
+        need = apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.61", "size": "5", "side": "SELL", "epoch": "e2", "seq": 1},
+            ]},
+            None, cursors, resync,
+        )
+        self.assertIn("A", need)
+
+    def test_sequencing_unsequenced_after_sequenced_resyncs(self):
+        asks, cursors, resync = {"A": {0.60: 10.0}}, {"A": ("e1", 5)}, set()
+        need = apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.61", "size": "5", "side": "SELL"},
+            ]},
+            None, cursors, resync,
+        )
+        self.assertIn("A", need)
+
+    def test_book_sets_cursor_and_ignores_older(self):
+        asks, cursors, resync = {}, {}, set()
+        apply_clob_message(
+            asks, {"event_type": "book", "asset_id": "A", "asks": [], "epoch": "e1", "seq": 10},
+            None, cursors, resync,
+        )
+        self.assertEqual(cursors["A"], ("e1", 10))
+        apply_clob_message(
+            asks,
+            {"event_type": "book", "asset_id": "A", "asks": [{"price": "0.5", "size": "1"}],
+             "epoch": "e1", "seq": 9},
+            None, cursors, resync,
+        )
+        self.assertEqual(asks["A"], {})  # book lebih lama diabaikan
 
     def test_ignores_unrelated(self):
         asks = {}
