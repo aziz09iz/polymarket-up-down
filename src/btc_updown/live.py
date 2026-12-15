@@ -444,39 +444,48 @@ class LiveEngine(PaperEngine):
         return {"status": "sent", "market": market.slug, "tx": str(tx)[:300]}
 
     def reconcile(self) -> dict:
-        """Bandingkan shares on-chain vs posisi OPEN di ledger."""
+        """Bandingkan shares on-chain vs ledger OPEN, digabung per token.
+
+        Satu wallet bisa menampung beberapa akun strategi, sedangkan saldo
+        on-chain adalah total wallet - jadi shares dijumlahkan dulu per
+        (market, sisi) sebelum dibandingkan.
+        """
+        engines = self.risk.engines if self.risk is not None else [self]
+        totals: dict[tuple[str, str], float] = {}
+        for engine in engines:
+            for row in engine.db.execute(
+                "SELECT market_slug, side, COALESCE(SUM(shares), 0) AS shares FROM positions "
+                "WHERE account = ? AND status IN ('OPEN', 'UNVERIFIED') "
+                "GROUP BY market_slug, side",
+                (engine.account,),
+            ):
+                key = (row["market_slug"], row["side"])
+                totals[key] = totals.get(key, 0.0) + float(row["shares"])
+
         mismatches = []
         checked = 0
-        rows = self.db.execute(
-            "SELECT * FROM positions WHERE account = ? AND status IN ('OPEN', 'UNVERIFIED') ORDER BY id",
-            (self.account,),
-        ).fetchall()
-        for pos in rows:
-            market = self.broker.markets.fetch_market(pos["market_slug"])
+        for (slug, side), ledger in totals.items():
+            market = self.broker.markets.fetch_market(slug)
             if market is None:
                 continue
-            token = market.token_for(pos["side"])
+            token = market.token_for(side)
             if not token:
                 continue
             try:
                 onchain = self.broker.conditional_balance(token)
             except Exception as exc:  # noqa: BLE001 - laporkan, jangan crash
-                mismatches.append(
-                    {"market": pos["market_slug"], "side": pos["side"], "error": str(exc)[:120]}
-                )
+                mismatches.append({"market": slug, "side": side, "error": str(exc)[:120]})
                 continue
-            ledger = float(pos["shares"])
             checked += 1
             if abs(onchain - ledger) > 0.01:
                 mismatches.append(
-                    {"market": pos["market_slug"], "side": pos["side"],
-                     "ledger": ledger, "onchain": onchain}
+                    {"market": slug, "side": side, "ledger": ledger, "onchain": onchain}
                 )
         return {
             "checked": checked,
             "mismatches": mismatches,
             "usdc_onchain": self.broker.collateral_balance(),
-            "cash_ledger": self.balance(),
+            "cash_ledger": sum(engine.balance() for engine in engines),
         }
 
     def guard(self, stake: float) -> None:

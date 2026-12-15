@@ -255,6 +255,25 @@ class TestLiveRiskGroup(unittest.TestCase):
         with self.assertRaises(ValueError):
             e2.guard(1.0)
 
+    def test_reconcile_aggregates_accounts(self):
+        from btc_updown.live import LiveRiskGroup
+
+        limits = LiveLimits(max_stake=5, max_open_positions=10)
+        client = FakeClient()
+        broker = LiveBroker(limits, client=client, market_client=FakeMarkets())
+        e1 = LiveEngine(broker, ":memory:", 100.0, "A", limits)
+        e2 = LiveEngine(broker, ":memory:", 100.0, "B", limits)
+        group = LiveRiskGroup(limits.max_daily_loss)
+        for e in (e1, e2):
+            e.risk = group
+            group.register(e)
+        e1.open_position("m1", "Up", 0.5, 5.0)
+        e2.open_position("m1", "Up", 0.5, 5.0)
+        client.conditional["11"] = 20_000_000  # 10 + 10 shares
+        info = e1.reconcile()
+        self.assertEqual(info["mismatches"], [])
+        self.assertAlmostEqual(info["cash_ledger"], 190.0)
+
     def test_aggregate_open_positions(self):
         from btc_updown.live import LiveRiskGroup
 

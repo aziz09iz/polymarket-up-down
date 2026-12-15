@@ -213,35 +213,32 @@ class Bot:
             return
         self._last_reconcile = now
 
-        infos = []
-        for runtime in self._unique_runtimes():
-            fn = getattr(runtime.engine, "reconcile", None)
-            if fn is None:
-                continue
-            try:
-                infos.append((runtime, fn()))
-            except Exception as exc:  # noqa: BLE001 - info best effort
-                self.notify(f"⚠️ Rekonsiliasi gagal: {esc(str(exc)[:200])}", "error")
-        if not infos:
+        runtime = next(
+            (rt for rt in self._unique_runtimes() if hasattr(rt.engine, "reconcile")), None
+        )
+        if runtime is None:
+            return
+        try:
+            info = runtime.engine.reconcile()
+        except Exception as exc:  # noqa: BLE001 - info best effort
+            self.notify(f"⚠️ Rekonsiliasi gagal: {esc(str(exc)[:200])}", "error")
             return
 
-        onchain = infos[0][1]["usdc_onchain"]
-        ledger = sum(info["cash_ledger"] for _rt, info in infos)
+        onchain, ledger = info["usdc_onchain"], info["cash_ledger"]
         tolerance = max(1.0, self.cfg.live_max_stake * 2)
-        mismatches = [(rt, mm) for rt, info in infos for mm in info["mismatches"]]
-        if not mismatches and abs(onchain - ledger) <= tolerance:
+        if not info["mismatches"] and abs(onchain - ledger) <= tolerance:
             return
 
         lines = [
             "⚠️ <b>Rekonsiliasi live tidak cocok</b>",
             f"💵 pUSD on-chain {money(onchain)} · kas ledger {money(ledger)}",
         ]
-        for runtime, mm in mismatches[:5]:
+        for mm in info["mismatches"][:5]:
             if "error" in mm:
-                lines.append(f"❗ {esc(runtime.engine.account)} · {esc(mm['market'])}: {esc(mm['error'])}")
+                lines.append(f"❗ {esc(mm['market'])}: {esc(mm['error'])}")
             else:
                 lines.append(
-                    f"❗ {esc(runtime.engine.account)} · {esc(mm['market'])} {mm['side']}: "
+                    f"❗ {esc(mm['market'])} {mm['side']}: "
                     f"ledger {mm['ledger']:.2f} vs on-chain {mm['onchain']:.2f}"
                 )
         self.notify("\n".join(lines), "error")
@@ -885,35 +882,35 @@ class Bot:
 
     def reconcile_text(self) -> str:
         parts = ["🔍 <b>Rekonsiliasi on-chain vs ledger</b>", "━━━━━━━━━━━━━━━━"]
-        found = False
-        for runtime in self._unique_runtimes():
-            if not hasattr(runtime.engine, "reconcile"):
-                continue
-            found = True
+        runtime = next(
+            (rt for rt in self._unique_runtimes() if hasattr(rt.engine, "reconcile")), None
+        )
+        if runtime is None:
+            parts.append("Tidak ada akun live.")
+        else:
             parts.append("")
             try:
                 info = runtime.engine.reconcile()
             except Exception as exc:  # noqa: BLE001 - info best effort
-                parts.append(f"⚠️ <b>{esc(runtime.spec.name)}</b>: {esc(str(exc)[:150])}")
-                continue
-            parts.append(f"<b>{esc(runtime.spec.name)}</b> · {info['checked']} posisi dicek")
-            parts.append(
-                f"💵 USDC on-chain {money(info['usdc_onchain'])} · "
-                f"kas ledger {money(info['cash_ledger'])}"
-            )
-            if info["mismatches"]:
-                for mm in info["mismatches"][:5]:
-                    if "error" in mm:
-                        parts.append(f"❗ {esc(mm['market'])}: {esc(mm['error'])}")
-                    else:
-                        parts.append(
-                            f"❗ {esc(mm['market'])} {mm['side']}: "
-                            f"ledger {mm['ledger']:.2f} vs on-chain {mm['onchain']:.2f}"
-                        )
-            else:
-                parts.append("✅ Shares cocok")
-        if not found:
-            parts.append("Tidak ada akun live.")
+                parts.append(f"⚠️ {esc(str(exc)[:150])}")
+                info = None
+            if info is not None:
+                parts.append(f"<b>{esc(runtime.engine.account)}</b> · {info['checked']} posisi dicek")
+                parts.append(
+                    f"💵 pUSD on-chain {money(info['usdc_onchain'])} · "
+                    f"kas ledger {money(info['cash_ledger'])}"
+                )
+                if info["mismatches"]:
+                    for mm in info["mismatches"][:5]:
+                        if "error" in mm:
+                            parts.append(f"❗ {esc(mm['market'])}: {esc(mm['error'])}")
+                        else:
+                            parts.append(
+                                f"❗ {esc(mm['market'])} {mm['side']}: "
+                                f"ledger {mm['ledger']:.2f} vs on-chain {mm['onchain']:.2f}"
+                            )
+                else:
+                    parts.append("✅ Shares cocok")
         parts.append("")
         parts.append(
             "<i>USDC on-chain bisa beda dari kas ledger karena deposit/penarikan; "
