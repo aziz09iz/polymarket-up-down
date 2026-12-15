@@ -44,6 +44,7 @@ class FakeClient:
         self.orders = []
         self.limit_orders = []
         self.cancelled = []
+        self.open_orders = []
         self.redeemed = []
         self.conditional = {}
 
@@ -56,6 +57,9 @@ class FakeClient:
     def cancel_order(self, order_id):
         self.cancelled.append(order_id)
         return {}
+
+    def list_open_orders(self):
+        return self.open_orders
 
     def get_balance_allowance(self, asset_type, asset_id=None):
         if asset_type == "COLLATERAL":
@@ -232,6 +236,12 @@ class TestLiveBroker(unittest.TestCase):
         broker = LiveBroker(LiveLimits(), client=FakeClient(response=rejected()))
         with self.assertRaises(LiveError):
             broker.buy("11", 1.0, 0.5)
+
+    def test_cancel_orphan_orders(self):
+        self.client.open_orders = [SimpleNamespace(id="keep"), SimpleNamespace(id="orphan")]
+        cancelled = self.broker.cancel_orphan_orders({"keep"})
+        self.assertEqual(cancelled, ["orphan"])
+        self.assertEqual(self.client.cancelled, ["orphan"])
 
     def test_token_for(self):
         self.assertEqual(self.broker.token_for("m1", "Up"), "11")

@@ -3,24 +3,28 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "btc-updown-paper"
-version = "0.3.0"
-description = "Paper trading bot for Polymarket BTC Up/Down 5m markets with Bollinger Band strategy and Telegram alerts"
+name = "btc-updown"
+version = "0.4.0"
+description = "BTC Up/Down 5m trading bot for Polymarket: paper trading plus live execution via the official SDK (Deposit Wallet + relayer)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     # WebSocket (sumber data utama). Tanpa ini bot fallback ke REST.
-    "websockets>=12.0",
+    "websockets>=12.0,<16",
     # config.yaml
-    "pyyaml>=6.0",
+    "pyyaml>=6.0,<7",
     # satu client HTTP bersama untuk feed publik.
-    "httpx>=0.27",
+    "httpx>=0.27,<0.30",
     # SDK resmi Polymarket (Deposit Wallet, relayer, order, redeem).
-    "polymarket-client>=0.12",
+    # API 0.x bisa berubah dan langsung berdampak ke eksekusi uang nyata:
+    # pin ke minor yang sudah diuji, naikkan hanya setelah test live-check.
+    "polymarket-client>=0.23.0,<0.24",
 ]
 
 [project.scripts]
+btc-updown = "btc_updown.cli:main"
+# Alias lama agar perintah/deploy yang sudah ada tetap jalan.
 btc-updown-paper = "btc_updown.cli:main"
 
 [tool.setuptools.packages.find]

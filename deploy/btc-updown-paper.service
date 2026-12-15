@@ -5,14 +5,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/btc-updown-paper
-EnvironmentFile=/opt/btc-updown-paper/.env
-ExecStart=/opt/btc-updown-paper/.venv/bin/python -m btc_updown
+WorkingDirectory=/opt/btc-updown
+EnvironmentFile=/opt/btc-updown/.env
+ExecStart=/opt/btc-updown/.venv/bin/python -m btc_updown
 Restart=always
 RestartSec=5
 # Log ke data/bot.log (di-rotate oleh logrotate)
-StandardOutput=append:/opt/btc-updown-paper/data/bot.log
-StandardError=append:/opt/btc-updown-paper/data/bot.log
+StandardOutput=append:/opt/btc-updown/data/bot.log
+StandardError=append:/opt/btc-updown/data/bot.log
 
 [Install]
 WantedBy=multi-user.target

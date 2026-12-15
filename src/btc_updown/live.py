@@ -367,6 +367,27 @@ class LiveBroker:
     def cancel_order(self, order_id: str):
         return self.client.cancel_order(order_id=order_id)
 
+    def open_order_ids(self) -> list[str]:
+        page = self.client.list_open_orders()
+        items = page.iter_items() if hasattr(page, "iter_items") else page
+        return [str(getattr(order, "id", "")) for order in items if getattr(order, "id", "")]
+
+    def cancel_orphan_orders(self, known: set[str]) -> list[str]:
+        """Batalkan order terbuka yang tidak dilacak ledger (mis. setelah crash).
+
+        Order yang cocok dengan baris RESTING dibiarkan berjalan.
+        """
+        cancelled = []
+        for order_id in self.open_order_ids():
+            if order_id in known:
+                continue
+            try:
+                self.client.cancel_order(order_id=order_id)
+                cancelled.append(order_id)
+            except PolymarketError:
+                continue
+        return cancelled
+
     def cancel_all(self):
         return self.client.cancel_all()
 

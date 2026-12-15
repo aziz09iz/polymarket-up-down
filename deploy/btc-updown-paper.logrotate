@@ -1,4 +1,4 @@
-/opt/btc-updown-paper/data/bot.log {
+/opt/btc-updown/data/bot.log {
     daily
     rotate 14
     compress

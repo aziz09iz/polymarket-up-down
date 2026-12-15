@@ -107,7 +107,7 @@ strategies:
 ## Struktur proyek
 
 ```
-btc-updown-paper/
+btc-updown/
 ├── pyproject.toml              # metadata + entry point CLI
 ├── requirements.txt            # websockets + pyyaml + polymarket-client
 ├── config.yaml                 # semua setting bot (bisa diubah via /set)
@@ -243,6 +243,7 @@ Dua file, dipisah jelas:
 | `/resume` | Lanjut setelah pause |
 
 Untuk menghentikan bot: `Ctrl+C` di terminal atau `sudo systemctl stop btc-updown-paper`
+(atau `btc-updown-live` untuk unit live)
 (sengaja tidak ada `/stop` dari Telegram). Chat id dideteksi otomatis dari pesan
 terakhir yang masuk; kirim `/start` sekali ke bot.
 
@@ -255,11 +256,11 @@ Untuk mulai dari nol, hentikan bot lalu hapus `data/paper.db`.
 
 ## Deploy sebagai service
 
-File siap pakai ada di `deploy/` (asumsi proyek di `/opt/btc-updown-paper`):
+File siap pakai ada di `deploy/` (asumsi proyek di `/opt/btc-updown`):
 
 ```bash
-sudo cp -r btc-updown-paper /opt/
-cd /opt/btc-updown-paper && python3 -m venv .venv && .venv/bin/pip install -e .
+sudo cp -r btc-updown /opt/
+cd /opt/btc-updown && python3 -m venv .venv && .venv/bin/pip install -e .
 sudo cp deploy/btc-updown-paper.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now btc-updown-paper
@@ -437,7 +438,7 @@ Set `live.auto_redeem: true` **setelah** yakin:
 
 - `/pause` di Telegram = berhenti buka posisi baru (posisi lama tetap settle).
 - `/resume` = lanjut.
-- Berhenti total: `Ctrl+C` atau `sudo systemctl stop btc-updown-paper`.
+- Berhenti total: `Ctrl+C` atau `sudo systemctl stop btc-updown-live`.
 - Pantau `/balance`, `/pnl`, `/daily`, dan alert settle/redeem.
 
 ### Checklist sebelum menaikkan stake

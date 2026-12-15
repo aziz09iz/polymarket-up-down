@@ -62,3 +62,4 @@ live:
   max_daily_loss: 25  # blok entry kalau rugi harian tercapai
   max_open_positions: 10
   auto_redeem: true  # redeem otomatis kemenangan lewat relayer (gasless)
+  reconcile_seconds: 600  # cek berkala shares on-chain vs ledger (0 = mati)

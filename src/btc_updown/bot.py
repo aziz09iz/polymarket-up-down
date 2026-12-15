@@ -167,6 +167,7 @@ class Bot:
         self._redeem_queue: dict[str, dict] = {}
         self._last_error_at = 0.0
         self._last_summary_day = ""
+        self._last_reconcile = 0.0
         self.started_at = time.time()
 
     # -- logging -----------------------------------------------------------
@@ -200,6 +201,50 @@ class Bot:
                     left = int(self.market.end_ts - now)
                     self.log(f"market {slug} aktif={self.market.active} sisa={left}s")
         return self.market
+
+    # -- reconcile berkala ------------------------------------------------
+    def maybe_reconcile(self) -> None:
+        """Cek berkala shares on-chain vs ledger; alert kalau tidak cocok."""
+        interval = self.cfg.live_reconcile_seconds
+        if interval <= 0:
+            return
+        now = self.clock()
+        if now - self._last_reconcile < interval:
+            return
+        self._last_reconcile = now
+
+        infos = []
+        for runtime in self._unique_runtimes():
+            fn = getattr(runtime.engine, "reconcile", None)
+            if fn is None:
+                continue
+            try:
+                infos.append((runtime, fn()))
+            except Exception as exc:  # noqa: BLE001 - info best effort
+                self.notify(f"⚠️ Rekonsiliasi gagal: {esc(str(exc)[:200])}", "error")
+        if not infos:
+            return
+
+        onchain = infos[0][1]["usdc_onchain"]
+        ledger = sum(info["cash_ledger"] for _rt, info in infos)
+        tolerance = max(1.0, self.cfg.live_max_stake * 2)
+        mismatches = [(rt, mm) for rt, info in infos for mm in info["mismatches"]]
+        if not mismatches and abs(onchain - ledger) <= tolerance:
+            return
+
+        lines = [
+            "⚠️ <b>Rekonsiliasi live tidak cocok</b>",
+            f"💵 pUSD on-chain {money(onchain)} · kas ledger {money(ledger)}",
+        ]
+        for runtime, mm in mismatches[:5]:
+            if "error" in mm:
+                lines.append(f"❗ {esc(runtime.engine.account)} · {esc(mm['market'])}: {esc(mm['error'])}")
+            else:
+                lines.append(
+                    f"❗ {esc(runtime.engine.account)} · {esc(mm['market'])} {mm['side']}: "
+                    f"ledger {mm['ledger']:.2f} vs on-chain {mm['onchain']:.2f}"
+                )
+        self.notify("\n".join(lines), "error")
 
     # -- resting limit orders ---------------------------------------------
     def sync_resting_orders(self) -> None:
@@ -453,6 +498,7 @@ class Bot:
         self.handle_commands()
         self.sync_resting_orders()
         self.settle_due()
+        self.maybe_reconcile()
         self._retry_redeems()
         self.maybe_daily_summary()
 

@@ -368,6 +368,42 @@ class TestBotFlow(unittest.TestCase):
         self.assertIsNotNone(r1.engine.position_for(market.slug))
         self.assertIsNotNone(r2.engine.position_for(market.slug))
 
+    def test_scheduled_reconcile_alerts_on_mismatch(self):
+        class BadReconcile(FakeLiveEngine):
+            def reconcile(self):
+                return {
+                    "checked": 1,
+                    "mismatches": [
+                        {"market": "m1", "side": "Up", "ledger": 2.0, "onchain": 1.0}
+                    ],
+                    "usdc_onchain": 10.0,
+                    "cash_ledger": 10.0,
+                }
+
+        market = make_market()
+        runtime = StrategyRuntime(
+            StrategySpec("live", 20, 2.0, "breakout", 0.60), BadReconcile()
+        )
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45}, runtime=runtime)
+        bot.tick()
+        self.assertTrue(any("Rekonsiliasi" in m for m in self.tg.messages))
+
+    def test_scheduled_reconcile_silent_when_matching(self):
+        class GoodReconcile(FakeLiveEngine):
+            def reconcile(self):
+                return {
+                    "checked": 1, "mismatches": [],
+                    "usdc_onchain": 1000.0, "cash_ledger": 1000.0,
+                }
+
+        market = make_market()
+        runtime = StrategyRuntime(
+            StrategySpec("live", 20, 2.0, "breakout", 0.60), GoodReconcile()
+        )
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45}, runtime=runtime)
+        bot.tick()
+        self.assertFalse(any("Rekonsiliasi" in m for m in self.tg.messages))
+
     def test_idle_wakes_on_event(self):
         bot = self.make_bot(make_market(), {"Up": 0.5, "Down": 0.5})
         bot._event_driven = True
