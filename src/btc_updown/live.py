@@ -101,15 +101,18 @@ def fit_order_amounts(
         return float(amount_d), float(price_d)
     floor_d = Decimal(str(min_price)) if min_price else Decimal("0.01")
     step = Decimal(str(tick)) if tick else Decimal("0.01")
-    m = int((amount_d * 100).to_integral_value(rounding=ROUND_DOWN))
-    while m > 0:
-        amt = Decimal(m) / 100
-        p = price_d
-        while p >= floor_d:
+    max_m = int((amount_d * 100).to_integral_value(rounding=ROUND_DOWN))
+    # Utamakan harga setinggi mungkin (peluang match lebih besar), baru
+    # turunkan amount sesedikit mungkin.
+    p = price_d
+    while p >= floor_d:
+        m = max_m
+        while m > 0:
+            amt = Decimal(m) / 100
             if _has_at_most(amt / p, max_decimals):
                 return float(amt), float(p)
-            p = (p - step).quantize(step)
-        m -= 1
+            m -= 1
+        p = (p - step).quantize(step)
     return float(amount_d), float(price_d)
 
 

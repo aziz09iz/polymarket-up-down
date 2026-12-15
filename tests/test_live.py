@@ -107,6 +107,12 @@ class TestFitOrderAmounts(unittest.TestCase):
     def test_keeps_pair_that_is_already_valid(self):
         self.assertEqual(fit_order_amounts(1.0, 0.5, 0.4, 0.001), (1.0, 0.5))
 
+    def test_prefers_highest_price(self):
+        # 1.00 @ 0.60 tidak valid; lebih baik 0.99 @ 0.60 daripada 1.00 @ 0.50.
+        amount, price = fit_order_amounts(1.0, 0.60, 0.435, 0.001)
+        self.assertAlmostEqual(price, 0.60)
+        self.assertAlmostEqual(amount, 0.99)
+
 
 class TestFloorToTick(unittest.TestCase):
     def test_rounds_down(self):
