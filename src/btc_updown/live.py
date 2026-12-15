@@ -202,7 +202,11 @@ class LiveBroker:
 
     # -- order -------------------------------------------------------------
     def buy(self, token_id: str, amount: float, price: float):
-        """Market buy FOK (isi atau batal), dibatasi max_stake."""
+        """Market buy FAK (isi sebanyak tersedia, sisa dibatalkan), dibatasi max_stake.
+
+        FAK dipakai, bukan FOK: dengan stake kecil di market 5m, order FOK sering
+        ditolak total hanya karena likuiditas di harga itu kurang dari stake.
+        """
         if amount > self.limits.max_stake:
             raise LiveError(f"stake {amount} melebihi batas live {self.limits.max_stake}")
         price = floor_to_tick(price)
@@ -214,7 +218,7 @@ class LiveBroker:
                 side="BUY",
                 amount=amount,
                 max_price=price,
-                order_type="FOK",
+                order_type="FAK",
             )
         except PolymarketError as exc:  # SDK: FOK tidak terisi, allowance, rate limit, dll.
             raise LiveError(f"{type(exc).__name__}: {exc}") from None

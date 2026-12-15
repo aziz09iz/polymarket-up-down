@@ -145,7 +145,7 @@ class TestLiveBroker(unittest.TestCase):
         self.assertEqual(sent["asset_id"], "11")
         self.assertEqual(sent["side"], "BUY")
         self.assertEqual(sent["amount"], 2.0)
-        self.assertEqual(sent["order_type"], "FOK")
+        self.assertEqual(sent["order_type"], "FAK")
 
     def test_buy_rejected_raises(self):
         broker = LiveBroker(LiveLimits(), client=FakeClient(response=rejected()))
