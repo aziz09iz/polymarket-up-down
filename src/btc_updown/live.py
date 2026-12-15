@@ -18,6 +18,7 @@ flag ``--live``.
 import os
 import time
 from dataclasses import dataclass
+from decimal import ROUND_DOWN, Decimal
 
 from .engine import PaperEngine
 from .feeds.polymarket import PolymarketClient
@@ -58,6 +59,15 @@ def env_api_key():
     if RelayerApiKey is None:
         raise LiveError("polymarket-client belum terpasang (pip install polymarket-client)")
     return RelayerApiKey(key=key, address=address)
+
+
+def floor_to_tick(price: float, tick: float = 0.01) -> float:
+    """Bulatkan harga ke bawah ke grid tick (SDK menolak harga di luar tick)."""
+    step = Decimal(str(tick))
+    if step <= 0:
+        return price
+    steps = (Decimal(str(price)) / step).to_integral_value(rounding=ROUND_DOWN)
+    return float(steps * step)
 
 
 def _base_units(value) -> float:
@@ -185,13 +195,17 @@ class LiveBroker:
                 continue
             if size > 0 and 0 < price < 1:
                 prices.append(price)
-        return min(prices) if prices else None
+        if not prices:
+            return None
+        tick = float(getattr(book, "tick_size", 0.01) or 0.01)
+        return floor_to_tick(min(prices), tick)
 
     # -- order -------------------------------------------------------------
     def buy(self, token_id: str, amount: float, price: float):
         """Market buy FOK (isi atau batal), dibatasi max_stake."""
         if amount > self.limits.max_stake:
             raise LiveError(f"stake {amount} melebihi batas live {self.limits.max_stake}")
+        price = floor_to_tick(price)
         if not (0 < price < 1):
             raise LiveError(f"harga tidak valid: {price}")
         try:

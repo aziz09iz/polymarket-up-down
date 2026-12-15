@@ -8,6 +8,7 @@ from btc_updown.live import (
     LiveEngine,
     LiveError,
     LiveLimits,
+    floor_to_tick,
     parse_fill,
     reject_reason,
 )
@@ -90,6 +91,16 @@ class TestParseFill(unittest.TestCase):
         self.assertIn("fok_not_filled", reject_reason(rejected()))
 
 
+class TestFloorToTick(unittest.TestCase):
+    def test_rounds_down(self):
+        self.assertAlmostEqual(floor_to_tick(0.556), 0.55)
+        self.assertAlmostEqual(floor_to_tick(0.55), 0.55)
+        self.assertAlmostEqual(floor_to_tick(0.55000000001), 0.55)
+
+    def test_finer_tick(self):
+        self.assertAlmostEqual(floor_to_tick(0.5559, 0.001), 0.555)
+
+
 class TestLiveBroker(unittest.TestCase):
     def setUp(self):
         self.client = FakeClient()
@@ -114,6 +125,19 @@ class TestLiveBroker(unittest.TestCase):
     def test_buy_rejects_invalid_price(self):
         with self.assertRaises(LiveError):
             self.broker.buy("11", 1.0, 1.0)
+
+    def test_best_ask_floors_to_tick(self):
+        class Book(FakeClient):
+            def get_order_book(self, asset_id):
+                level = SimpleNamespace(price="0.556", size="10")
+                return SimpleNamespace(asks=[level], tick_size="0.01")
+
+        broker = LiveBroker(LiveLimits(), client=Book(), market_client=FakeMarkets())
+        self.assertAlmostEqual(broker.best_ask("11"), 0.55)
+
+    def test_buy_floors_max_price(self):
+        self.broker.buy("11", 1.0, 0.556)
+        self.assertAlmostEqual(self.client.orders[-1]["max_price"], 0.55)
 
     def test_buy_places_order(self):
         self.broker.buy("11", 2.0, 0.55)
