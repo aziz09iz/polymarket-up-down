@@ -1083,7 +1083,10 @@ class Bot:
             remaining = end - time.time()
             if remaining <= 0:
                 break
-            self.handle_commands()
+            try:
+                self.handle_commands()
+            except Exception as exc:  # noqa: BLE001 - command error tidak boleh mematikan bot
+                self.log("command error:", exc)
             time.sleep(min(0.5, remaining))
 
     def shutdown(self) -> None:

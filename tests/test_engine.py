@@ -32,6 +32,15 @@ class TestPaperEngine(unittest.TestCase):
         self.assertIsNone(self.engine.open_position("m1", "Down", 0.50, 10.0))
         self.assertEqual(self.engine.balance(), 990.0)
 
+    def test_history_text_handles_unsettled_rows(self):
+        # Regresi: /history pernah crash karena pnl NULL (entry gagal/belum settle).
+        self.engine.open_position("m1", "Up", 0.50, 10.0)
+        self.engine.db.execute("UPDATE positions SET status = 'FAILED' WHERE market_slug = 'm1'")
+        self.engine.db.commit()
+        text = self.engine.history_text()
+        self.assertIn("#1", text)
+        self.assertIn("FAILED", text)
+
     def test_settle_win_pays_shares(self):
         self.engine.open_position("m1", "Up", 0.50, 10.0)
         result = self.engine.settle("m1", "Up")

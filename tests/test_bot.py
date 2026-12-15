@@ -339,6 +339,22 @@ class TestBotFlow(unittest.TestCase):
 
         self.assertIn(market.slug, bot._redeem_queue)
 
+    def test_idle_survives_command_error(self):
+        class BoomTelegram(QuietTelegram):
+            def poll(self):
+                raise RuntimeError("telegram down")
+
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=BoomTelegram(),
+            runtimes=[make_runtime()],
+            market_fn=lambda slug: make_market(slug),
+            odds=MockOdds({"Up": 0.5, "Down": 0.5}),
+        )
+        bot._idle(0.05)  # tidak boleh melempar
+        self.assertTrue(bot.running)
+
     def test_paper_fallback_can_be_disabled(self):
         market = make_market()
         bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})

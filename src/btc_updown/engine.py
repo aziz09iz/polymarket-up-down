@@ -364,9 +364,12 @@ class PaperEngine:
             return "Belum ada trade yang selesai."
         lines = []
         for p in rows:
-            icon = "✅" if p["status"] == "WON" else "❌"
+            icon = {"WON": "✅", "LOST": "❌"}.get(p["status"], "•")
+            # pnl NULL untuk entry yang gagal / belum settle.
+            pnl = f" {p['pnl']:+.2f}" if p["pnl"] is not None else ""
             lines.append(
-                f"{icon} #{p['id']} {p['side']} @{p['odds']:.2f} {p['pnl']:+.2f} · {p['market_slug']}"
+                f"{icon} #{p['id']} {p['side']} @{p['odds']:.2f}{pnl} "
+                f"{p['status']} · {p['market_slug']}"
             )
         return "\n".join(lines)
 
