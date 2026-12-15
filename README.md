@@ -24,9 +24,10 @@ RSI**, dan semua aktivitas dikirim ke **Telegram**.
   shares, payout $1/share, fee taker resmi Polymarket, exposure/equity, dan
   riwayat per hari.
 - **Settlement** dari hasil resmi Gamma, fallback spot (harga akhir vs pembuka).
-- **Integrasi live (opt-in)**: adapter resmi `py-clob-client`, order FOK, dengan
-  guardrail stake, rugi harian, dan jumlah posisi. Default **mati**. Redeem
-  kemenangan on-chain bisa otomatis (`live.auto_redeem`, khusus wallet EOA).
+- **Integrasi live (opt-in)**: SDK resmi `polymarket-client`, order market FOK, dengan
+  guardrail stake, rugi harian, dan jumlah posisi. Default **mati**. Trading
+  lewat Deposit Wallet + session key, redeem kemenangan gasless lewat relayer
+  (`live.auto_redeem`).
 - **Telegram (HTML + emoji)**: alert entry/skip/settle/signal/error, ringkasan
   harian, dan command interaktif.
 - **Library-friendly**: komponen `feed`, `odds`, `engine`, `notifier` bisa
@@ -120,8 +121,8 @@ btc-updown-paper/
 │       ├── indicators.py       # SMA, Bollinger, RSI, EMA, ROC
 │       ├── strategy.py         # semua aturan entry
 │       ├── engine.py           # ledger paper SQLite (multi-akun)
-│       ├── live.py             # eksekusi live py-clob-client + guardrail
-│       ├── redeem.py           # redeem on-chain kemenangan (Polygon)
+│       ├── live.py             # eksekusi live via SDK Polymarket + guardrail
+│       ├── live.py             # eksekusi live via SDK Polymarket (Deposit Wallet + relayer)
 │       ├── feeds/              # http, price (WS/REST), polymarket (WS/REST)
 │       └── notify/             # telegram (alert + command)
 └── tests/                      # 115 unit test (unittest), tanpa network
@@ -203,11 +204,10 @@ Dua file, dipisah jelas:
 | `notifications.daily_summary` | `true` | Ringkasan harian (`/set daily_summary on`) |
 | `notifications.daily_summary_hour` | `0` | Jam UTC ringkasan (`/set daily_summary_hour 3`) |
 | `live.enabled` | `false` | Aktifkan eksekusi live (butuh credential + `--live`) |
-| `live.max_stake` | `5` | Maksimum USDC per order live |
+| `live.max_stake` | `5` | Maksimum pUSD per order live |
 | `live.max_daily_loss` | `25` | Blok entry kalau rugi harian tercapai |
 | `live.max_open_positions` | `2` | Maksimum posisi live yang terbuka |
-| `live.signature_type` | `0` | `0`=EOA, `1`=email/magic, `2`=browser wallet |
-| `live.auto_redeem` | `false` | Redeem otomatis kemenangan on-chain (khusus EOA) |
+| `live.auto_redeem` | `false` | Redeem otomatis kemenangan lewat relayer (gasless) |
 
 ## Command Telegram
 
@@ -301,76 +301,68 @@ Kontrak komponen:
 Default **mati**. Bot tidak akan pernah mengirim order nyata tanpa
 `live.enabled: true` **dan** flag `--live`.
 
-### Quickstart pemula (EOA / private key biasa)
+Live memakai **Deposit Wallet** (smart wallet Polymarket) milik signer, bukan
+EOA langsung. Transaksi wallet (approval, redeem, otorisasi session key) dikirim
+**gasless** lewat relayer Polymarket, dan bot trading dengan **session key**
+sehingga owner key tidak perlu disimpan di proses bot.
 
 ```bash
-# 1) isi LIVE_PRIVATE_KEY (wallet khusus, saldo kecil) di .env
+# 1) isi LIVE_PRIVATE_KEY (owner), RELAYER_API_KEY, RELAYER_API_KEY_ADDRESS di .env
 # 2) set live.enabled: true di config.yaml
-python -m btc_updown --live-setup   # cek wallet + saldo + approve USDC
-python -m btc_updown --live         # mulai trading
+python -m btc_updown --setup-session   # buat + otorisasi session key (gasless)
+python -m btc_updown --live-check      # cek wallet, saldo pUSD, allowance
+python -m btc_updown --live            # mulai trading
 ```
 
-Approval USDC dilakukan otomatis (jumlahnya dibatasi, default
-`max(25, max_stake x 20)` USDC). Kalau allowance habis saat bot berjalan, bot
-meng-approve ulang otomatis sebelum order berikutnya - tanpa restart.
-`--live` juga otomatis menyiapkan approval kalau belum ada.
-
-> ⚠️ **Risiko**: trading live memakai uang nyata. Kode live belum bisa diuji
-> penuh di lingkungan tanpa dana, jadi wajib diuji dulu dengan stake minimum.
-> Jangan pernah memakai wallet utama.
+> ⚠️ **Risiko**: trading live memakai uang nyata. Mulai dari `max_stake: 1` dan
+> jangan pernah memakai wallet utama.
 
 ### 0. Prasyarat
-- Wallet **khusus bot** (bukan wallet utama) di **Polygon**.
-- **USDC** di Polygon (kontrak collateral Polymarket).
-- `py-clob-client` terpasang: `pip install py-clob-client`.
+- Akun Polymarket (Deposit Wallet) - dibuat otomatis saat login di polymarket.com.
+- **pUSD** (Polymarket USD) di Deposit Wallet. Deposit/convert lewat UI Polymarket.
+- **Relayer API key** dari polymarket.com → Settings → API Keys → Relayer API Keys.
+- `polymarket-client` terpasang: `pip install polymarket-client`.
 - Paham bahwa semua kemenangan tetap berupa shares sampai di-redeem.
 
-### 1. Siapkan wallet
-1. Buat wallet baru (mis. lewat OKX/MetaMask/Rabby) atau `python -c "from eth_account import Account; a=Account.create(); print(a.address, a.key.hex())"` lalu simpan seed-nya offline dengan aman.
-2. Catat **alamat** dan **private key** wallet itu. Private key hanya untuk `.env` di servermu - jangan pernah kirim ke chat/mana pun.
+### 1. Wallet & signer
+- Trading memakai **Deposit Wallet**, smart wallet milik signer. Alamatnya
+  diturunkan dari signer (`LIVE_WALLET` opsional, SDK bisa menurunkannya).
+- `LIVE_PRIVATE_KEY` adalah owner Deposit Wallet. Bot hanya memakainya sekali
+  saat `--setup-session`; setelah itu bot memakai session key terbatas (180 hari).
+- Session key adalah EOA terpisah yang **diotorisasi** oleh owner - private key
+  owner tidak disimpan di proses bot.
 
-### 2. Isi USDC di Polygon
-1. Kirim USDC ke alamat wallet tersebut (jaringan **Polygon**, bukan Ethereum).
-2. Simpan sedikit **POL** untuk gas (dibutuhkan untuk redeem on-chain).
+### 2. Isi pUSD
+1. Deposit ke akun Polymarket lewat UI (bridge/convert otomatis menjadi pUSD di Polygon).
+2. pUSD adalah kolateral untuk semua trading; USDC/USDC.e di EOA tidak dipakai langsung.
 
-### 3. Approval USDC (otomatis)
-Order di CLOB butuh allowance USDC ke exchange Polymarket. Bot mengurus ini:
-
-- `--live-setup` (atau `--live` pertama) mengirim transaksi `approve` USDC ke
-  exchange, menunggu konfirmasi, lalu menampilkan allowance terbaru.
-- Jumlah approval dibatasi (bukan unlimited) agar risiko wallet kecil.
-- Untuk proxy wallet (`signature_type` 1/2), bot memakai endpoint resmi CLOB
-  untuk menyegarkan allowance (butuh relayer/builder credentials).
+### 3. Approval trading (gasless)
+`--live-setup` memanggil `setup_trading_approvals()`: pUSD di-approve ke exchange
+Polymarket dan PositionManager di-approve ke router. Transaksi dikirim lewat
+relayer, jadi tidak butuh gas POL dari wallet.
 
 ### 4. Isi `.env`
 ```bash
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
 
-# Wallet khusus bot
+# Owner Deposit Wallet (hanya dipakai --setup-session)
 LIVE_PRIVATE_KEY=...
-# Opsional - kalau kosong, bot men-derive API key sendiri:
-LIVE_API_KEY=
-LIVE_API_SECRET=
-LIVE_API_PASSPHRASE=
-# Alamat wallet yang memegang dana (proxy wallet untuk signature_type 1/2):
-LIVE_FUNDER=
-# RPC Polygon untuk redeem:
-POLYGON_RPC_URL=https://polygon-bor-rpc.publicnode.com
-POLYGON_RPC_URL_2=https://polygon.drpc.org  # opsional: endpoint cadangan
+# Diisi otomatis oleh --setup-session (yang dipakai bot saat trading)
+LIVE_SESSION_PRIVATE_KEY=
+# Opsional; default = Deposit Wallet turunan dari signer
+LIVE_WALLET=
+
+# Relayer API key (gasless): polymarket.com -> Settings -> API Keys
+RELAYER_API_KEY=
+RELAYER_API_KEY_ADDRESS=
 ```
 Jangan commit `.env` (sudah di-gitignore) dan set permission: `chmod 600 .env`.
 
-### 5. Jenis wallet (`live.signature_type`)
-| Nilai | Wallet | Posisi dipegang oleh | Redeem otomatis |
-|---|---|---|---|
-| `0` | EOA / private key biasa | wallet kamu sendiri | ✅ didukung |
-| `1` | Email / Magic | proxy wallet | ❌ butuh relayer Polymarket |
-| `2` | Browser wallet | proxy wallet | ❌ butuh relayer Polymarket |
-
-Untuk pemula: **pakai `0`** dengan wallet khusus yang didanai langsung.
-Proxy wallet (`1`/`2`) bisa redeem lewat relayer Polymarket, tetapi butuh
-**builder credentials** (`BUILDER_API_KEY/SECRET/PASSPHRASE`) dan `LIVE_FUNDER`.
+### 5. Session key
+`--setup-session` membuat keypair baru, mengotorisasinya dengan scope `CLOB`
+lewat relayer, lalu menyimpan private key-nya ke `.env`. Key ini kedaluwarsa
+180 hari; jalankan ulang `--setup-session` kalau habis.
 
 ### 6. Atur limit di `config.yaml`
 ```yaml
@@ -379,35 +371,35 @@ live:
   max_stake: 1          # mulai kecil!
   max_daily_loss: 5
   max_open_positions: 1
-  signature_type: 0
   auto_redeem: false     # nyalakan setelah yakin
 ```
+
+Hanya strategi dengan `enabled: true` yang dijalankan di akun live. Kalau lebih
+dari satu aktif, bot memakai yang pertama dan memberi peringatan (akun live
+dirancang untuk satu strategi).
 
 ### 7. Preflight (tidak mengirim order)
 ```bash
 python -m btc_updown --live-check
 ```
-Ini menampilkan alamat wallet dan saldo USDC, serta mengirim hasilnya ke Telegram. Kalau muncul `⛔ live error`, credential belum benar.
+Ini menampilkan alamat Deposit Wallet, saldo pUSD, dan allowance, serta mengirim
+hasilnya ke Telegram. Kalau muncul `⛔ live error`, credential belum benar.
 
 ### 8. Jalankan live
 ```bash
 python -m btc_updown --live
 ```
 Bot akan: preflight → alert "LIVE TRADING AKTIF" → jalankan strategi dengan akun
-`LIVE <nama strategi>` → order FOK (isi atau batal) lewat CLOB.
+`LIVE <nama strategi>` → order market FOK (isi atau batal) lewat CLOB.
 
 ### 9. Redeem otomatis (opsional)
 Set `live.auto_redeem: true` **setelah** yakin:
-- Setiap market live disettle, bot mengecek saldo share on-chain dan memanggil
-  `ConditionalTokens.redeemPositions(...)`, sehingga USDC kembali ke wallet.
-- `signature_type: 0` (EOA): transaksi langsung dari wallet.
-  `signature_type: 1/2` (proxy/safe): dikirim lewat relayer Polymarket -
-  butuh builder credentials.
-- Butuh POL untuk gas; kalau tidak ada POL, redeem gagal dan bot memberi alert.
+- Setiap market live disettle, bot memanggil `redeem_positions(...)` lewat SDK,
+  sehingga pUSD hasil kemenangan kembali ke Deposit Wallet.
+- Transaksi redeem dikirim gasless lewat relayer (tidak butuh POL).
 - Tanpa fitur ini, kemenangan tetap sebagai shares sampai kamu redeem manual.
 - Akun live **tidak** memakai fallback spot: posisi menunggu resolusi resmi
-  Gamma. Redeem yang gagal (mis. RPC down) dicoba ulang otomatis dengan
-  backoff, bukan menyerah sekali gagal.
+  Gamma. Redeem yang gagal dicoba ulang otomatis dengan backoff.
 
 ### 10. Menghentikan & memantau
 - `/pause` di Telegram = berhenti buka posisi baru (posisi lama tetap settle).
@@ -424,26 +416,35 @@ Set `live.auto_redeem: true` **setelah** yakin:
 
 ## Kontrak & alamat (Polygon, chain id 137)
 
+Daftar lengkap: https://docs.polymarket.com/resources/contracts.
+
 | Kontrak | Alamat |
 |---|---|
-| USDC.e (collateral Polymarket) | `0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174` |
-| Conditional Tokens (CTF) | `0x4D97DCd97eC945f40cF65F87097ACe5EA0476045` |
-| Exchange (CLOB) | `0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E` |
+| pUSD (kolateral trading) | `0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB` |
+| CollateralOnramp (wrap USDC/USDC.e → pUSD) | `0x93070a847efEf7F70739046A929D47a521F5B8ee` |
+| CollateralOfframp (unwrap) | `0x2957922Eb93258b93368531d39fAcCA3B4dC5854` |
+| Deposit Wallet Factory | `0x00000000000Fb5C9ADea0298D729A0CB3823Cc07` |
+| PositionManager V2 | `0x006F54F7f9A22e0000CC2AB60031000000ae9fEF` |
+| Router V2 (split/merge/redeem) | `0x12121212006e4CD160D18e3f00711DA5c3372600` |
+| CTF Exchange | `0xE111180000d2663C0091e4f400237545B87B996B` |
+| Neg Risk CTF Exchange | `0xe2222d279d744050d28e00520010520000310F59` |
+| Neg Risk Adapter | `0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296` |
+| Exchange V3 (Polymarket V2) | `0xe3333700cA9d93003F00f0F71f8515005F6c00Aa` |
+| Conditional Tokens (V1) | `0x4D97DCd97eC945f40cF65F87097ACe5EA0476045` |
 
-Nilai ini dipakai bot (`redeem.py`, `live.py`) dan diambil dari konfigurasi resmi
-`py-clob-client` (`get_collateral_address`, `get_conditional_address`,
-`get_exchange_address`).
+Nilai ini diambil dari konfigurasi resmi SDK `polymarket-client`
+(`polymarket.environments`), jadi bot tidak menyimpannya manual.
 
-> ⚠️ Polymarket memakai **USDC.e** (`0x2791...`), bukan USDC native Polygon.
-> Kirim USDC.e ke wallet bot; kalau sudah terlanjur punya USDC native, tukar
-> dulu (lewat web Polymarket atau DEX).
+> ℹ️ Kolateral trading sekarang **pUSD**, bukan USDC.e. pUSD adalah wrapper
+> USDC yang dijamin on-chain; USDC/USDC.e di-wrap lewat CollateralOnramp.
+> Saldo di EOA tidak otomatis menjadi pUSD - deposit lewat UI Polymarket.
 
 ## FAQ
 
 **Spek VPS minimum?** 1 vCPU, 512 MB RAM (1 GB lebih nyaman), disk 5-10 GB,
 Linux dengan Python 3.10+, dan koneksi keluar saja (tidak perlu port terbuka).
 Bot ringan (~100-200 MB RAM, CPU hampir idle); pemakaian disk terbesar ada di
-venv `py-clob-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
+venv `polymarket-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
 Untuk 24/7, pilih lokasi VPS yang tidak ter-geoblock Polymarket.
 
 **Bisa 1 akun menjalankan 2 strategi?** Bisa secara teknis, tapi tidak

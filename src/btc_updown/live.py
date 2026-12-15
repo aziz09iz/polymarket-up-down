@@ -1,14 +1,18 @@
-"""Eksekusi order nyata di Polymarket CLOB dengan guardrail ketat.
+"""Eksekusi order nyata di Polymarket lewat SDK resmi ``polymarket-client``.
 
-Hanya dipakai kalau:
-- ``live.enabled: true`` di config.yaml,
-- credential live diisi di ``.env`` (JANGAN commit; pakai wallet terpisah),
-- dijalankan dengan flag ``--live``.
+Akun trading adalah **Deposit Wallet** (smart wallet) milik signer, bukan EOA
+langsung. Semua transaksi wallet (approval, redeem) dikirim gasless lewat
+relayer Polymarket.
 
-Tanpa itu semua, bot tetap paper-only. Catatan penting:
-- Posisi live dicatat dari fill aktual CLOB (diverifikasi lewat order id).
-- Kemenangan di-redeem on-chain lewat ``redeem.py`` (opsional, default mati).
-- Kode ini harus diuji dengan stake minimum sebelum dinaikkan.
+Credential di ``.env``:
+- ``LIVE_PRIVATE_KEY``: owner Deposit Wallet (dipakai saat setup session key).
+- ``LIVE_SESSION_PRIVATE_KEY``: session key yang sudah diotorisasi; dipakai bot
+  saat trading supaya owner key tidak perlu disimpan di proses bot.
+- ``LIVE_WALLET``: alamat Deposit Wallet (opsional; SDK menurunkannya dari signer).
+- ``RELAYER_API_KEY`` / ``RELAYER_API_KEY_ADDRESS``: otorisasi relayer gasless.
+
+Hanya dipakai kalau ``live.enabled: true`` di config.yaml dan dijalankan dengan
+flag ``--live``.
 """
 
 import os
@@ -17,27 +21,24 @@ from dataclasses import dataclass
 
 from .engine import PaperEngine
 from .feeds.polymarket import PolymarketClient
-from .models import DOWN, UP
-from .redeem import position_balance
 
 try:  # pragma: no cover - tergantung environment
-    from py_clob_client.client import ClobClient
-    from py_clob_client.clob_types import (
-        ApiCreds,
-        AssetType,
-        BalanceAllowanceParams,
-        MarketOrderArgs,
-        OrderType,
-    )
-    from py_clob_client.order_builder.constants import BUY
+    from eth_account import Account
+    from polymarket import PolymarketError, RelayerApiKey, SecureClient, SessionKeyKnownScope
 
-    CLOB_AVAILABLE = True
+    POLYMARKET_AVAILABLE = True
 except ImportError:  # pragma: no cover
-    CLOB_AVAILABLE = False
+    Account = None
+    PolymarketError = RelayerApiKey = SecureClient = SessionKeyKnownScope = None
+    POLYMARKET_AVAILABLE = False
 
 
-class LiveError(RuntimeError):
-    pass
+class LiveError(ValueError):
+    """Order/akun live gagal.
+
+    Turunan ``ValueError`` supaya Bot dapat menanganinya lewat jalur yang sama
+    dengan kegagalan entry paper (notifikasi error, bot tetap hidup).
+    """
 
 
 @dataclass
@@ -45,22 +46,52 @@ class LiveLimits:
     max_stake: float = 5.0
     max_daily_loss: float = 25.0
     max_open_positions: int = 2
-    signature_type: int = 0  # 0=EOA, 1=email/magic, 2=browser wallet
 
 
-def parse_fill(resp: dict) -> tuple[float, float] | None:
-    """(usdc_spent, shares) dari respons order. None kalau tidak filled.
-
-    Respons CLOB memakai satuan dasar 6 desimal.
-    """
-    if not isinstance(resp, dict):
+# -- helpers ---------------------------------------------------------------
+def env_api_key():
+    """RelayerApiKey dari .env, atau None kalau belum diisi."""
+    key = os.environ.get("RELAYER_API_KEY", "").strip()
+    address = os.environ.get("RELAYER_API_KEY_ADDRESS", "").strip()
+    if not (key and address):
         return None
-    status = str(resp.get("status") or "").lower()
-    if status not in ("matched", "filled"):
-        return None
+    if RelayerApiKey is None:
+        raise LiveError("polymarket-client belum terpasang (pip install polymarket-client)")
+    return RelayerApiKey(key=key, address=address)
+
+
+def _base_units(value) -> float:
+    """Nilai ERC20/ERC1155 (satuan dasar 6 desimal) -> jumlah token."""
     try:
-        spent = float(resp.get("makingAmount") or 0) / 1_000_000
-        shares = float(resp.get("takingAmount") or 0) / 1_000_000
+        return float(value) / 1_000_000
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def parse_fill(resp) -> tuple[float, float] | None:
+    """(pUSD dibelanjakan, shares) dari respons order. None kalau tidak filled.
+
+    Mendukung model SDK ``AcceptedOrder`` (making/taking_amount) maupun dict
+    respons CLOB mentah. Keduanya memakai satuan dasar 6 desimal.
+    """
+    if resp is None:
+        return None
+    if isinstance(resp, dict):
+        # Respons CLOB mentah: satuan dasar 6 desimal.
+        if str(resp.get("status") or "").lower() not in ("matched", "filled"):
+            return None
+        making, taking = resp.get("makingAmount"), resp.get("takingAmount")
+        scale = 1_000_000
+    else:
+        # AcceptedOrder SDK: amount sudah dalam satuan token.
+        if getattr(resp, "ok", True) is False:
+            return None
+        making = getattr(resp, "making_amount", None)
+        taking = getattr(resp, "taking_amount", None)
+        scale = 1
+    try:
+        spent = float(making) / scale
+        shares = float(taking) / scale
     except (TypeError, ValueError):
         return None
     if spent <= 0 or shares <= 0:
@@ -68,80 +99,69 @@ def parse_fill(resp: dict) -> tuple[float, float] | None:
     return spent, shares
 
 
+def reject_reason(resp) -> str:
+    """Pesan ringkas dari RejectedOrder (SDK) atau respons gagal."""
+    code = getattr(resp, "code", None)
+    message = getattr(resp, "message", None)
+    if code or message:
+        return f"{code or 'rejected'}: {message or '-'}"
+    if isinstance(resp, dict):
+        return str(resp.get("errorMsg") or resp.get("error") or resp)[:200]
+    return "order ditolak"
+
+
+# -- broker ----------------------------------------------------------------
 class LiveBroker:
-    """Wrapper py-clob-client: preflight, limit, order FOK."""
+    """Wrapper SDK Polymarket: preflight, batas, order market FOK."""
 
     def __init__(self, limits: LiveLimits | None = None, client=None, market_client=None):
         self.limits = limits or LiveLimits()
         self.client = client or self._build_client()
         self.markets = market_client or PolymarketClient()
         try:
-            self.address = self.client.get_address()
+            self.address = str(self.client.wallet)
         except Exception:  # noqa: BLE001 - info best effort
             self.address = "?"
 
     def _build_client(self):
-        if not CLOB_AVAILABLE:
-            raise LiveError("py-clob-client belum terpasang (pip install py-clob-client)")
-        private_key = os.environ.get("LIVE_PRIVATE_KEY", "").strip()
+        if not POLYMARKET_AVAILABLE:
+            raise LiveError("polymarket-client belum terpasang (pip install polymarket-client)")
+        session_key = os.environ.get("LIVE_SESSION_PRIVATE_KEY", "").strip()
+        owner_key = os.environ.get("LIVE_PRIVATE_KEY", "").strip()
+        private_key = session_key or owner_key
         if not private_key:
-            raise LiveError("LIVE_PRIVATE_KEY belum diisi di .env")
-        host = os.environ.get("CLOB_HOST", "https://clob.polymarket.com")
-        funder = os.environ.get("LIVE_FUNDER") or None
-        client = ClobClient(
-            host,
-            chain_id=137,
-            key=private_key,
-            signature_type=self.limits.signature_type,
-            funder=funder,
-        )
-        api_key = os.environ.get("LIVE_API_KEY", "").strip()
-        if api_key:
-            client.set_api_creds(
-                ApiCreds(
-                    api_key,
-                    os.environ.get("LIVE_API_SECRET", ""),
-                    os.environ.get("LIVE_API_PASSPHRASE", ""),
-                )
+            raise LiveError(
+                "isi LIVE_SESSION_PRIVATE_KEY (hasil --setup-session) "
+                "atau LIVE_PRIVATE_KEY di .env"
             )
-        else:
-            client.set_api_creds(client.create_or_derive_api_creds())
-        return client
+        wallet = os.environ.get("LIVE_WALLET", "").strip() or None
+        return SecureClient.create(
+            private_key=private_key,
+            wallet=wallet,
+            api_key=env_api_key(),
+        )
 
-    # -- preflight ---------------------------------------------------------
+    # -- account -----------------------------------------------------------
     def collateral_balance(self) -> float:
-        resp = self.client.get_balance_allowance(
-            BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
-        ) or {}
-        try:
-            return int(resp.get("balance", 0)) / 1_000_000
-        except (TypeError, ValueError):
-            return 0.0
+        """Saldo pUSD di Deposit Wallet."""
+        resp = self.client.get_balance_allowance(asset_type="COLLATERAL")
+        return _base_units(getattr(resp, "balance", 0))
 
-    def collateral_allowance(self) -> float | None:
-        """Allowance USDC ke exchange (None kalau tidak diketahui)."""
-        resp = self.client.get_balance_allowance(
-            BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
-        ) or {}
-        allowances = resp.get("allowances") if isinstance(resp, dict) else None
-        if not isinstance(allowances, dict) or not allowances:
-            return None
-        try:
-            return max(int(v) for v in allowances.values()) / 1_000_000
-        except (TypeError, ValueError):
-            return None
+    def collateral_allowances(self) -> dict[str, float]:
+        resp = self.client.get_balance_allowance(asset_type="COLLATERAL")
+        raw = getattr(resp, "allowances", None) or {}
+        return {str(k): _base_units(v) for k, v in raw.items()}
 
     def preflight(self) -> dict:
         balance = self.collateral_balance()
-        allowance = self.collateral_allowance()
-        ready = balance >= self.limits.max_stake and (
-            allowance is None or allowance >= self.limits.max_stake
-        )
+        allowances = self.collateral_allowances()
+        best_allowance = max(allowances.values()) if allowances else 0.0
         return {
             "address": self.address,
             "collateral_usdc": balance,
-            "allowance_usdc": allowance,
-            "ready": ready,
+            "allowances": allowances,
+            "allowance_usdc": best_allowance,
+            "ready": balance >= self.limits.max_stake and best_allowance >= self.limits.max_stake,
             "max_stake": self.limits.max_stake,
         }
 
@@ -156,7 +176,7 @@ class LiveBroker:
         return token
 
     def best_ask(self, token_id: str) -> float | None:
-        book = self.client.get_order_book(token_id)
+        book = self.client.get_order_book(asset_id=token_id)
         prices = []
         for level in getattr(book, "asks", None) or []:
             try:
@@ -168,102 +188,57 @@ class LiveBroker:
         return min(prices) if prices else None
 
     # -- order -------------------------------------------------------------
-    def buy(self, token_id: str, amount: float, price: float) -> dict:
+    def buy(self, token_id: str, amount: float, price: float):
         """Market buy FOK (isi atau batal), dibatasi max_stake."""
         if amount > self.limits.max_stake:
             raise LiveError(f"stake {amount} melebihi batas live {self.limits.max_stake}")
         if not (0 < price < 1):
             raise LiveError(f"harga tidak valid: {price}")
-        fee_bps = 0
         try:
-            fee_bps = int(self.client.get_fee_rate_bps(token_id) or 0)
-        except Exception:  # noqa: BLE001 - opsional
-            pass
-        args = MarketOrderArgs(
-            token_id=token_id,
-            amount=amount,
-            side=BUY,
-            price=price,
-            fee_rate_bps=fee_bps,
-            order_type=OrderType.FOK,
-        )
-        signed = self.client.create_market_order(args)
-        return self.client.post_order(signed, OrderType.FOK)
+            resp = self.client.place_market_order(
+                asset_id=token_id,
+                side="BUY",
+                amount=amount,
+                max_price=price,
+                order_type="FOK",
+            )
+        except PolymarketError as exc:  # SDK: FOK tidak terisi, allowance, rate limit, dll.
+            raise LiveError(f"{type(exc).__name__}: {exc}") from None
+        if getattr(resp, "ok", True) is False:
+            raise LiveError(f"order ditolak: {reject_reason(resp)}")
+        return resp
 
-    def cancel_all(self) -> dict:
+    def cancel_all(self):
         return self.client.cancel_all()
 
     def fill_from_order(self, order_id: str) -> tuple[float, float] | None:
-        """(usdc_spent, shares) dari status order, untuk verifikasi fill."""
+        """(pUSD dibelanjakan, shares) dari status order, untuk verifikasi fill."""
         if not order_id:
             return None
         try:
-            order = self.client.get_order(order_id)
+            order = self.client.get_order(order_id=order_id)
         except Exception:  # noqa: BLE001 - order mungkin sudah tidak ada
             return None
-        if not isinstance(order, dict):
-            return None
         try:
-            matched = float(order.get("size_matched") or 0)
-            price = float(order.get("price") or 0)
+            matched = float(getattr(order, "size_matched", 0))
+            price = float(getattr(order, "price", 0))
         except (TypeError, ValueError):
             return None
         if matched <= 0 or price <= 0:
             return None
         return matched * price, matched
 
-    def is_neg_risk(self, market) -> bool:
-        token = market.token_ids[0] if market.token_ids else None
-        if not token:
-            return False
-        try:
-            return bool(self.client.get_neg_risk(token))
-        except Exception:  # noqa: BLE001 - anggap standar kalau tidak diketahui
-            return False
-
-    # -- allowance ---------------------------------------------------------
-    def exchange_address(self) -> str:
-        try:
-            return self.client.get_exchange_address()
-        except Exception as exc:  # noqa: BLE001
-            raise LiveError(f"exchange address tidak tersedia: {exc}") from None
-
-    def ensure_allowance(self, amount: float | None = None, rpc=None, dry_run: bool = False) -> dict:
-        """Siapkan allowance USDC agar order bisa jalan.
-
-        - EOA (signature_type 0): approve on-chain, jumlahnya dibatasi
-          (default ``max(25, max_stake * 20)`` USDC) agar risiko wallet kecil.
-        - Proxy (1/2): minta CLOB menyegarkan allowance lewat endpoint resmi.
-        """
-        amount = amount or max(25.0, self.limits.max_stake * 20)
-        if self.limits.signature_type != 0:
+    def conditional_balance(self, token_id: str) -> float:
+        """Saldo share posisi (V2 PositionManager, fallback CTF V1)."""
+        for asset_type in ("CONDITIONAL-V2", "CONDITIONAL"):
             try:
-                resp = self.client.update_balance_allowance(
-                    BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
+                resp = self.client.get_balance_allowance(
+                    asset_type=asset_type, asset_id=token_id
                 )
-            except Exception as exc:  # noqa: BLE001
-                raise LiveError(f"gagal menyegarkan allowance: {exc}") from None
-            return {"status": "server", "response": str(resp)[:200]}
-
-        from .redeem import PolygonRPC, approve_usdc
-
-        return approve_usdc(
-            rpc or PolygonRPC(),
-            os.environ.get("LIVE_PRIVATE_KEY", ""),
-            self.exchange_address(),
-            amount,
-            dry_run=dry_run,
-        )
-
-    def wait_for_allowance(self, target: float, timeout: float = 120) -> float | None:
-        """Tunggu transaksi approval terkonfirmasi (poll allowance)."""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            value = self.collateral_allowance()
-            if value is None or value >= target:
-                return value
-            time.sleep(5)
-        return self.collateral_allowance()
+            except Exception:  # noqa: BLE001 - coba tipe berikutnya
+                continue
+            return _base_units(getattr(resp, "balance", 0))
+        raise LiveError(f"saldo posisi {token_id} tidak bisa dibaca")
 
 
 class LiveEngine(PaperEngine):
@@ -278,27 +253,32 @@ class LiveEngine(PaperEngine):
         start_balance: float,
         account: str,
         limits: LiveLimits | None = None,
-        redeemer=None,
         auto_redeem: bool = False,
     ):
         super().__init__(db_path, start_balance, account)
         self.broker = broker
         self.limits = limits or broker.limits
-        self.redeemer = redeemer
         self.auto_redeem = auto_redeem
 
+    def entry_stake(self, stake: float) -> float:
+        """Stake live tidak boleh melebihi batas akun."""
+        return min(stake, self.limits.max_stake)
+
     def redeem(self, market, dry_run: bool = False) -> dict | None:
-        """Redeem posisi on-chain setelah market resolved (jika diaktifkan)."""
-        if not self.auto_redeem or self.redeemer is None:
+        """Redeem posisi market yang sudah resolved lewat SDK (gasless)."""
+        if not self.auto_redeem:
             return None
-        if self.broker.is_neg_risk(market):
-            raise ValueError("market NegRisk belum didukung redeem otomatis - redeem manual di UI")
-        return self.redeemer.redeem(market, dry_run=dry_run)
+        if not market.condition_id:
+            raise ValueError("condition id tidak tersedia")
+        if dry_run:
+            return {"status": "dry-run", "market": market.slug, "condition": market.condition_id}
+        handle = self.broker.client.redeem_positions(condition_id=market.condition_id)
+        outcome = handle.wait() if hasattr(handle, "wait") else handle
+        tx = getattr(outcome, "transaction_hash", None) or str(outcome)
+        return {"status": "sent", "market": market.slug, "tx": str(tx)[:300]}
 
     def reconcile(self) -> dict:
         """Bandingkan shares on-chain vs posisi OPEN di ledger."""
-        if self.redeemer is None:
-            raise ValueError("reconcile butuh redeemer (aktifkan live.auto_redeem)")
         mismatches = []
         checked = 0
         rows = self.db.execute(
@@ -313,7 +293,7 @@ class LiveEngine(PaperEngine):
             if not token:
                 continue
             try:
-                onchain = position_balance(self.redeemer.rpc, self.redeemer.owner, token) / 1_000_000
+                onchain = self.broker.conditional_balance(token)
             except Exception as exc:  # noqa: BLE001 - laporkan, jangan crash
                 mismatches.append(
                     {"market": pos["market_slug"], "side": pos["side"], "error": str(exc)[:120]}
@@ -360,15 +340,28 @@ class LiveEngine(PaperEngine):
         baris PENDING sudah ada sehingga market dianggap sudah ditradingkan.
         """
         bb_close, bb_mid, bb_upper, bb_lower = bb if bb else (None, None, None, None)
+        values = (
+            side, odds, stake, int(time.time()),
+            candle_ts, btc_price, bb_close, bb_mid, bb_upper, bb_lower,
+        )
+        # Baris FAILED (mis. FOK tidak terisi) boleh dicoba lagi di market yang
+        # sama; UNIQUE(account, market_slug) membuat kita memakai ulang barisnya.
+        row = self.position_for(market_slug)
+        if row is not None:
+            self.db.execute(
+                """UPDATE positions SET side = ?, odds = ?, stake = ?, shares = 0, fee = 0,
+                   entry_ts = ?, candle_ts = ?, btc_price = ?, bb_close = ?, bb_mid = ?,
+                   bb_upper = ?, bb_lower = ?, status = 'PENDING' WHERE id = ?""",
+                (*values, row["id"]),
+            )
+            self.db.commit()
+            return int(row["id"])
         cur = self.db.execute(
             """INSERT INTO positions
                (account, market_slug, side, odds, stake, shares, fee, entry_ts, candle_ts,
                 btc_price, bb_close, bb_mid, bb_upper, bb_lower, status)
                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 'PENDING')""",
-            (
-                self.account, market_slug, side, odds, stake, int(time.time()),
-                candle_ts, btc_price, bb_close, bb_mid, bb_upper, bb_lower,
-            ),
+            (self.account, market_slug, *values),
         )
         self.db.commit()
         return int(cur.lastrowid)
@@ -377,32 +370,16 @@ class LiveEngine(PaperEngine):
         self.db.execute("UPDATE positions SET status = ? WHERE id = ?", (status, pid))
         self.db.commit()
 
-    def _apply_fill(self, pid: int, spent: float, shares: float) -> None:
+    def _apply_fill(self, pid: int, spent: float, shares: float, fee: float = 0.0) -> None:
         effective_odds = spent / shares
         self.db.execute(
-            "UPDATE positions SET odds = ?, stake = ?, shares = ?, status = 'OPEN' WHERE id = ?",
-            (effective_odds, spent, shares, pid),
+            "UPDATE positions SET odds = ?, stake = ?, shares = ?, fee = ?, status = 'OPEN' WHERE id = ?",
+            (effective_odds, spent, shares, fee, pid),
         )
         self.db.execute(
-            "UPDATE accounts SET balance = balance - ? WHERE name = ?", (spent, self.account)
+            "UPDATE accounts SET balance = balance - ? WHERE name = ?", (spent + fee, self.account)
         )
         self.db.commit()
-
-    def _ensure_allowance(self, stake: float) -> None:
-        """Approve otomatis kalau allowance USDC tidak cukup untuk order ini.
-
-        Dipanggil sebelum setiap order, jadi bot tidak perlu di-restart saat
-        allowance habis.
-        """
-        try:
-            allowance = self.broker.collateral_allowance()
-        except Exception:  # noqa: BLE001 - jangan blok order kalau tidak diketahui
-            return
-        if allowance is None or allowance >= stake:
-            return
-        result = self.broker.ensure_allowance()
-        if result.get("status") == "sent":
-            self.broker.wait_for_allowance(stake)
 
     def open_position(
         self,
@@ -413,20 +390,23 @@ class LiveEngine(PaperEngine):
         candle_ts: int | None = None,
         btc_price: float | None = None,
         bb: tuple[float, float, float] | None = None,
-        fee_rate: float | None = None,
-        fee_bps: float = 0.0,
         **kwargs,
     ) -> int | None:
-        if self.position_for(market_slug) is not None:
+        existing = self.position_for(market_slug)
+        if existing is not None and existing["status"] != "FAILED":
             return None
+        stake = self.entry_stake(stake)
         self.guard(stake)
-        self._ensure_allowance(stake)
 
         token = self.broker.token_for(market_slug, side)
         ask = self.broker.best_ask(token) or odds
 
         # 1) catat niat dulu, 2) kirim order, 3) verifikasi fill, 4) buka posisi.
         pid = self._insert_intent(market_slug, side, ask, stake, candle_ts, btc_price, bb)
+        try:
+            before = self.broker.collateral_balance()
+        except Exception:  # noqa: BLE001 - fee hanya info tambahan
+            before = None
         try:
             response = self.broker.buy(token, stake, ask)
         except Exception:
@@ -435,8 +415,8 @@ class LiveEngine(PaperEngine):
 
         fill = parse_fill(response)
         if fill is None:
-            order_id = ""
-            if isinstance(response, dict):
+            order_id = str(getattr(response, "order_id", "") or "")
+            if not order_id and isinstance(response, dict):
                 order_id = response.get("orderID") or response.get("orderId") or ""
             fill = self.broker.fill_from_order(order_id)
         if fill is None:
@@ -447,5 +427,55 @@ class LiveEngine(PaperEngine):
                 f"order #{pid} terkirim tapi fill tidak bisa diverifikasi - cek /reconcile"
             )
 
-        self._apply_fill(pid, *fill)
+        # Fee taker tidak ada di respons order; ambil dari selisih saldo wallet.
+        fee = 0.0
+        if before is not None:
+            try:
+                fee = max(0.0, before - self.broker.collateral_balance() - fill[0])
+            except Exception:  # noqa: BLE001 - fee hanya info tambahan
+                fee = 0.0
+        self._apply_fill(pid, *fill, fee=round(fee, 6))
         return pid
+
+
+# -- session key -----------------------------------------------------------
+def setup_session_key(session_private_key: str | None = None) -> dict:
+    """Buat & otorisasi session key untuk Deposit Wallet (gasless via relayer).
+
+    Owner key (``LIVE_PRIVATE_KEY``) menandatangani otorisasi; relayer API key
+    mengirim transaksinya. Session key yang dihasilkan dipakai bot untuk
+    trading sehingga owner key tidak perlu ada di proses bot.
+    """
+    if not POLYMARKET_AVAILABLE:
+        raise LiveError("polymarket-client belum terpasang (pip install polymarket-client)")
+    owner_key = os.environ.get("LIVE_PRIVATE_KEY", "").strip()
+    if not owner_key:
+        raise LiveError("LIVE_PRIVATE_KEY (owner Deposit Wallet) belum diisi di .env")
+    api_key = env_api_key()
+    if api_key is None:
+        raise LiveError("RELAYER_API_KEY / RELAYER_API_KEY_ADDRESS belum diisi di .env")
+
+    if session_private_key:
+        session = Account.from_key(session_private_key)
+    else:
+        session = Account.create()
+
+    client = SecureClient.create(
+        private_key=owner_key,
+        wallet=os.environ.get("LIVE_WALLET", "").strip() or None,
+        api_key=api_key,
+    )
+    try:
+        result = client.authorize_session_key(
+            address=session.address,
+            scopes=(SessionKeyKnownScope.CLOB,),
+        )
+    finally:
+        client.close()
+    return {
+        "session_address": session.address,
+        "session_private_key": "0x" + session.key.hex().removeprefix("0x"),
+        "scopes": tuple(getattr(result.session_key, "scopes", ())),
+        "valid_until": getattr(result.session_key, "valid_until", None),
+        "transaction": getattr(result, "transaction", None),
+    }

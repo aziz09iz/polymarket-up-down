@@ -1,11 +1,10 @@
 """Command line interface: ``python -m btc_updown`` atau ``btc-updown-paper``."""
 
 import argparse
-import os
 import time
 
 from .bot import Bot, StrategyRuntime, money
-from .config import load_config
+from .config import DEFAULT_ENV_FILE, load_config, update_env_value
 from .engine import PaperEngine
 from .feeds.price import Candle
 from .models import Market
@@ -133,11 +132,24 @@ def run_live(cfg, tg, args) -> int:
     if not cfg.live_enabled:
         print("⛔ live.enabled masih false di config.yaml - aktifkan dulu.")
         return 2
-    from .live import LiveBroker, LiveEngine, LiveError, LiveLimits
+    from .live import LiveBroker, LiveEngine, LiveError, LiveLimits, setup_session_key
 
-    limits = LiveLimits(
-        cfg.live_max_stake, cfg.live_max_daily_loss, cfg.live_max_open_positions, cfg.live_signature_type
-    )
+    limits = LiveLimits(cfg.live_max_stake, cfg.live_max_daily_loss, cfg.live_max_open_positions)
+
+    if args.setup_session:
+        try:
+            session = setup_session_key()
+        except LiveError as exc:
+            print(f"⛔ setup session gagal: {exc}")
+            return 1
+        update_env_value(DEFAULT_ENV_FILE, "LIVE_SESSION_PRIVATE_KEY", session["session_private_key"])
+        print(
+            f"✅ Session key {session['session_address']} diotorisasi "
+            f"(scope {', '.join(session['scopes']) or '-'}, s/d {session['valid_until']}).\n"
+            f"Disimpan di .env sebagai LIVE_SESSION_PRIVATE_KEY."
+        )
+        return 0
+
     try:
         broker = LiveBroker(limits)
         info = broker.preflight()
@@ -146,74 +158,66 @@ def run_live(cfg, tg, args) -> int:
         return 1
 
     print(
-        f"live preflight: address={info['address']} saldo={info['collateral_usdc']:.2f} USDC "
+        f"live preflight: wallet={info['address']} saldo={info['collateral_usdc']:.2f} pUSD "
         f"allowance={info.get('allowance_usdc')} max_stake={info['max_stake']:.2f} ready={info['ready']}"
     )
     if args.live_check:
         if tg.enabled:
             tg.send(
                 f"✅ <b>Live check</b>\nWallet <code>{info['address']}</code>\n"
-                f"Saldo {info['collateral_usdc']:.2f} USDC · max stake {info['max_stake']:.2f}\n"
+                f"Saldo {info['collateral_usdc']:.2f} pUSD · max stake {info['max_stake']:.2f}\n"
                 f"Allowance: {info.get('allowance_usdc') if info.get('allowance_usdc') is not None else '-'}"
             )
         return 0
 
-    # Siapkan approval USDC otomatis (EOA) kalau allowance belum cukup.
-    allowance = info.get("allowance_usdc")
-    if allowance is not None and allowance < limits.max_stake:
-        print(f"Allowance USDC {allowance:.2f} < max stake {limits.max_stake:g} - menyiapkan approval...")
-        try:
-            result = broker.ensure_allowance()
-        except LiveError as exc:
-            print(f"⛔ approval gagal: {exc}")
-            return 1
-        print(f"approval: {result.get('status')} tx={result.get('tx', '-')}")
-        if result.get("status") == "sent":
-            current = broker.wait_for_allowance(limits.max_stake)
-            print(f"allowance sekarang: {current}")
-            if tg.enabled:
-                tg.send(
-                    f"🔓 <b>Approval USDC disiapkan</b>\n"
-                    f"Tx <code>{result.get('tx', '')}</code>\n"
-                    f"Allowance: {current}"
-                )
-        info = broker.preflight()
-
     if args.live_setup:
-        print("✅ Setup selesai (tidak menjalankan trading). Jalankan --live untuk mulai.")
+        try:
+            broker.client.setup_trading_approvals()
+        except Exception as exc:  # noqa: BLE001 - laporkan error SDK apa adanya
+            print(f"⛔ setup approval gagal: {exc}")
+            return 1
+        print("✅ Approval trading selesai (gasless). Jalankan --live untuk mulai.")
         return 0
+
     if not info["ready"]:
-        print("⛔ akun belum siap (saldo/allowance USDC kurang dari max_stake).")
+        print(
+            "⛔ akun belum siap: butuh saldo pUSD dan allowance minimal "
+            f"{limits.max_stake:g}. Deposit pUSD lewat Polymarket UI dulu."
+        )
         return 1
 
-    runtimes = []
-    redeemer = None
-    if cfg.live_auto_redeem:
-        from .redeem import Redeemer
+    specs = [spec for spec in cfg.strategy_specs if spec.enabled]
+    if not specs:
+        print("⛔ tidak ada strategi enabled di config.yaml.")
+        return 1
+    if len(specs) > 1:
+        print(
+            f"⚠️ {len(specs)} strategi enabled - akun live hanya cocok untuk satu strategi. "
+            f"Dipakai: {specs[0].name}"
+        )
+        specs = specs[:1]
 
-        redeemer = Redeemer(
-            signature_type=cfg.live_signature_type,
-            funder=os.environ.get("LIVE_FUNDER", ""),
+    start_balance = broker.collateral_balance()
+    runtimes = [
+        StrategyRuntime(
+            spec,
+            LiveEngine(
+                broker, cfg.db_path, start_balance, f"LIVE {spec.name}", limits,
+                auto_redeem=cfg.live_auto_redeem,
+            ),
         )
-    for spec in cfg.strategy_specs:
-        runtimes.append(
-            StrategyRuntime(
-                spec,
-                LiveEngine(
-                    broker, cfg.db_path, cfg.start_balance, f"LIVE {spec.name}", limits,
-                    redeemer=redeemer, auto_redeem=cfg.live_auto_redeem,
-                ),
-            )
-        )
-    bot = Bot(cfg, tg=tg, runtimes=runtimes, verbose=args.verbose)
+        for spec in specs
+    ]
+    stake = min(cfg.stake, limits.max_stake)
+    bot = Bot(cfg, tg=tg, runtimes=runtimes, verbose=args.verbose, settings_path=args.config)
     bot.log(
-        f"mulai LIVE · {len(runtimes)} akun · stake {money(cfg.stake)} "
+        f"mulai LIVE · {len(runtimes)} akun · stake {money(stake)} "
         f"(max {limits.max_stake:g}) · max loss harian {limits.max_daily_loss:g}"
     )
     tg.send(
         "🚨 <b>LIVE TRADING AKTIF</b>\n"
-        f"Stake {money(cfg.stake)} · max {limits.max_stake:g} USDC\n"
-        f"Max rugi harian {limits.max_daily_loss:g} USDC\n"
+        f"Stake {money(stake)} · max {limits.max_stake:g} pUSD\n"
+        f"Max rugi harian {limits.max_daily_loss:g} pUSD\n"
         "Gunakan /pause untuk berhenti buka posisi baru."
     )
     try:
@@ -235,7 +239,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-telegram", action="store_true", help="matikan notifikasi Telegram")
     parser.add_argument("--test-telegram", action="store_true", help="kirim pesan test Telegram lalu keluar")
     parser.add_argument("--live-check", action="store_true", help="cek credential & saldo akun live")
-    parser.add_argument("--live-setup", action="store_true", help="siapkan allowance USDC lalu keluar")
+    parser.add_argument("--live-setup", action="store_true", help="siapkan approval trading lalu keluar")
+    parser.add_argument(
+        "--setup-session", action="store_true",
+        help="buat & otorisasi session key untuk Deposit Wallet (gasless) lalu keluar",
+    )
     parser.add_argument("--live", action="store_true", help="eksekusi order nyata (butuh live.enabled)")
     parser.add_argument("--config", default="config.yaml", help="path config.yaml")
     args = parser.parse_args(argv)
@@ -248,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tg = Telegram("" if args.no_telegram else cfg.telegram_bot_token, cfg.telegram_chat_id)
 
-    if args.live_check or args.live_setup or args.live:
+    if args.live_check or args.live_setup or args.setup_session or args.live:
         return run_live(cfg, tg, args)
 
     if args.test_telegram:

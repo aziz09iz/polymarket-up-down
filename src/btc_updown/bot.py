@@ -337,12 +337,13 @@ class Bot:
 
     # -- entry -------------------------------------------------------------
     def enter(self, runtime: StrategyRuntime, market: Market, candle: Candle, decision) -> None:
+        stake = runtime.engine.entry_stake(self.cfg.stake)
         try:
             pid = runtime.engine.open_position(
                 market.slug,
                 decision.side,
                 decision.ask,
-                self.cfg.stake,
+                stake,
                 candle_ts=candle.ts,
                 btc_price=candle.close,
                 bb=(decision.close, decision.mid, decision.upper, decision.lower),
@@ -371,8 +372,8 @@ class Bot:
             f"{close_line}\n"
             f"{bb_line}\n"
             f"📝 {esc(decision.reason)}\n"
-            f"💰 Odds {decision.ask:.2f} · stake {money(self.cfg.stake)} · "
-            f"shares {self.cfg.stake / decision.ask:.2f}\n"
+            f"💰 Odds {decision.ask:.2f} · stake {money(stake)} · "
+            f"shares {stake / decision.ask:.2f}\n"
             f"\n"
             f"📊 Saldo {money(stats['balance'])} · Equity {money(stats['equity'])}",
             "entry",
@@ -563,7 +564,8 @@ class Bot:
         lines = [
             "📊 <b>Status Bot</b>",
             "",
-            f"⏯ Mode: <b>{'PAUSED' if self.paused else 'AKTIF'}</b> · paper only",
+            f"⏯ Mode: <b>{'PAUSED' if self.paused else 'AKTIF'}</b> · "
+            f"{'LIVE' if self.is_live() else 'paper'}",
             f"🕸 Data: harga 🟢 · odds {ws_odds}",
             f"⏱ Uptime {self.uptime_text()} · poll {self.cfg.poll_seconds:g}s",
         ]
@@ -613,8 +615,11 @@ class Bot:
             lines.append(f"{side}: <b>{value}</b> · {esc(src)}")
         return "\n".join(lines)
 
+    def is_live(self) -> bool:
+        return any(getattr(rt.engine, "live", False) for rt in self.runtimes)
+
     def balance_text(self) -> str:
-        lines = ["💰 <b>Paper Accounts</b>", "━━━━━━━━━━━━━━━━"]
+        lines = ["💰 <b>Accounts</b>", "━━━━━━━━━━━━━━━━"]
         for runtime in self.runtimes:
             s = runtime.engine.stats()
             lines.append("")

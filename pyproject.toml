@@ -14,6 +14,8 @@ dependencies = [
     "websockets>=12.0",
     # config.yaml
     "pyyaml>=6.0",
+    # SDK resmi Polymarket (Deposit Wallet, relayer, order, redeem).
+    "polymarket-client>=0.12",
 ]
 
 [project.scripts]

@@ -4,3 +4,5 @@
 websockets>=12.0
 # pyyaml untuk config.yaml (setting bot).
 pyyaml>=6.0
+# SDK resmi Polymarket (Deposit Wallet, relayer, order, redeem).
+polymarket-client>=0.12

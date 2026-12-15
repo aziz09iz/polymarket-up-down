@@ -112,7 +112,6 @@ class Config:
     live_max_stake: float = 5.0
     live_max_daily_loss: float = 25.0
     live_max_open_positions: int = 2
-    live_signature_type: int = 0
     live_auto_redeem: bool = False
 
 
@@ -179,7 +178,6 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         live_max_stake=_float(live.get("max_stake"), 5.0),
         live_max_daily_loss=_float(live.get("max_daily_loss"), 25.0),
         live_max_open_positions=_int(live.get("max_open_positions"), 2),
-        live_signature_type=_int(live.get("signature_type"), 0),
         live_auto_redeem=_as_bool(live.get("auto_redeem"), False),
     )
     return apply_env(cfg, env_path)
@@ -200,6 +198,19 @@ def _fmt_scalar(value) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def update_env_value(path: str | Path, key: str, value: str) -> None:
+    """Set satu ``KEY=VALUE`` di .env tanpa menyentuh komentar/baris lain."""
+    p = Path(path)
+    lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+    for i, line in enumerate(lines):
+        if re.match(rf"^{re.escape(key)}\s*=", line):
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def update_yaml_scalar(path: str | Path, dotted_key: str, value) -> None:

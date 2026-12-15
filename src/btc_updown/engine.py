@@ -144,6 +144,10 @@ class PaperEngine:
             (account or self.account,),
         ).fetchall()
 
+    def entry_stake(self, stake: float) -> float:
+        """Stake yang benar-benar dipakai untuk entry (akun live membatasi)."""
+        return stake
+
     def open_position(
         self,
         market_slug: str,

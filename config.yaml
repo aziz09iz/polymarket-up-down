@@ -21,7 +21,7 @@ strategies:
     period: 20
     mult: 2.0
     max_price: 0.60
-    enabled: true
+    enabled: false
   - name: RSI5 mom 60c
     mode: rsi-momentum
     period: 5
@@ -49,7 +49,7 @@ runtime:
   candle_limit: 120
 
 notifications:
-  level: 'errors'            # all | trades | errors | off
+  level: settle            # all | trades | errors | off
   skip_alerts: digest   # digest | each | off
   signal_alerts: true  # alert tiap sinyal (on/off via /signal)
   daily_summary: true
@@ -57,9 +57,8 @@ notifications:
 
 # Eksekusi live (opsional). Aktifkan hanya kalau credential ada di .env.
 live:
-  enabled: false      # harus true + credential di .env + flag --live
-  max_stake: 5        # USDC per order
+  enabled: true      # harus true + credential di .env + flag --live
+  max_stake: 1        # USDC per order
   max_daily_loss: 25  # blok entry kalau rugi harian tercapai
-  max_open_positions: 2
-  signature_type: 0   # 0=EOA, 1=email/magic, 2=browser wallet
-  auto_redeem: false  # redeem otomatis kemenangan on-chain (khusus EOA)
+  max_open_positions: 10
+  auto_redeem: true  # redeem otomatis kemenangan lewat relayer (gasless)
