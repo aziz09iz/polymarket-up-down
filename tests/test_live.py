@@ -313,18 +313,20 @@ class TestLiveEngine(unittest.TestCase):
         self.assertIsNotNone(engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60))
         self.assertEqual(client.calls, 2)
 
-    def test_no_retry_above_strategy_cap(self):
-        class Expensive(FakeClient):
-            def get_order_book(self, asset_id):
-                level = SimpleNamespace(price="0.62", size="10")
-                return SimpleNamespace(asks=[level], tick_size="0.01")
+    def test_orders_at_strategy_cap(self):
+        # max_price order = batas strategi, bukan ask yang diamati.
+        client, engine = self.make()
+        engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60)
+        self.assertAlmostEqual(client.orders[-1]["max_price"], 0.60)
 
+    def test_gives_up_after_retries(self):
+        class NoBook(FakeClient):
             def place_market_order(self, **kw):
                 raise LiveNoFill("no orders found to match")
 
-        _c, engine = self.make(client=Expensive())
+        _c, engine = self.make(client=NoBook())
         with self.assertRaises(LiveNoFill):
-            engine.open_position("m1", "Up", 0.62, 5.0, max_price=0.60)
+            engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60)
         self.assertEqual(engine.position_for("m1")["status"], "FAILED")
 
     def test_unverified_fill_keeps_row_for_reconcile(self):

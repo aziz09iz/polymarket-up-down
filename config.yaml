@@ -49,9 +49,9 @@ runtime:
   candle_limit: 120
 
 notifications:
-  level: 'errors'            # all | trades | errors | off
+  level: 'all'            # all | trades | errors | off
   skip_alerts: digest   # digest | each | off
-  signal_alerts: false  # alert tiap sinyal (on/off via /signal)
+  signal_alerts: true  # alert tiap sinyal (on/off via /signal)
   daily_summary: true
   daily_summary_hour: 0 # jam UTC
 
