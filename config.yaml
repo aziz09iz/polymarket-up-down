@@ -21,7 +21,7 @@ strategies:
     period: 20
     mult: 2.0
     max_price: 0.60
-    enabled: false
+    enabled: true
   - name: RSI5 mom 60c
     mode: rsi-momentum
     period: 5

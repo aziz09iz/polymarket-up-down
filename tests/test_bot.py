@@ -353,6 +353,34 @@ class TestBotFlow(unittest.TestCase):
 
         self.assertIn(market.slug, bot._redeem_queue)
 
+    def test_two_strategies_share_one_live_account(self):
+        market = make_market()
+        shared = PaperEngine(":memory:", 1000.0, account="LIVE")
+        runtimes = [
+            StrategyRuntime(StrategySpec("A", 20, 2.0, "breakout", 0.60), shared),
+            StrategyRuntime(StrategySpec("B", 20, 2.0, "breakout", 0.60), shared),
+        ]
+        tg = QuietTelegram()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=tg,
+            runtimes=runtimes,
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()
+        # Hanya satu posisi per market, dan saldo tidak dihitung dobel.
+        count = shared.db.execute(
+            "SELECT COUNT(*) FROM positions WHERE market_slug = ?", (market.slug,)
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+        self.assertEqual(bot._totals().count(f"${shared.balance():,.0f}"), 0)
+        expect = f"${shared.balance():,.2f}"
+        self.assertEqual(bot._totals().count(expect), 1)
+        self.assertEqual(bot.balance_text().count("<b>A</b>"), 1)
+        self.assertNotIn("<b>B</b>", bot.balance_text())
+
     def test_idle_wakes_on_event(self):
         bot = self.make_bot(make_market(), {"Up": 0.5, "Down": 0.5})
         bot._event_driven = True

@@ -190,28 +190,20 @@ def run_live(cfg, tg, args) -> int:
     if not specs:
         print("⛔ tidak ada strategi enabled di config.yaml.")
         return 1
-    if len(specs) > 1:
-        print(
-            f"⚠️ {len(specs)} strategi enabled - akun live hanya cocok untuk satu strategi. "
-            f"Dipakai: {specs[0].name}"
-        )
-        specs = specs[:1]
 
     start_balance = broker.collateral_balance()
-    runtimes = [
-        StrategyRuntime(
-            spec,
-            LiveEngine(
-                broker, cfg.db_path, start_balance, f"LIVE {spec.name}", limits,
-                auto_redeem=cfg.live_auto_redeem,
-            ),
-        )
-        for spec in specs
-    ]
+    # Satu wallet = satu akun ledger. Semua strategi berbagi akun ini supaya
+    # tidak ada exposure dobel (atau posisi berlawanan) di market yang sama,
+    # dan guard rugi harian berlaku gabungan.
+    shared = LiveEngine(
+        broker, cfg.db_path, start_balance, "LIVE", limits,
+        auto_redeem=cfg.live_auto_redeem,
+    )
+    runtimes = [StrategyRuntime(spec, shared) for spec in specs]
     stake = min(cfg.stake, limits.max_stake)
     bot = Bot(cfg, tg=tg, runtimes=runtimes, verbose=args.verbose, settings_path=args.config)
     bot.log(
-        f"mulai LIVE · {len(runtimes)} akun · stake {money(stake)} "
+        f"mulai LIVE · {len(specs)} strategi · 1 akun · stake {money(stake)} "
         f"(max {limits.max_stake:g}) · max loss harian {limits.max_daily_loss:g}"
     )
     tg.send(

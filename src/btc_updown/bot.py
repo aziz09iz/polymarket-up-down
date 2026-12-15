@@ -204,7 +204,7 @@ class Bot:
     # -- resting limit orders ---------------------------------------------
     def sync_resting_orders(self) -> None:
         """Lacak limit GTC (backup FAK): fill, cancel, atau kedaluwarsa."""
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             fn = getattr(runtime.engine, "sync_resting", None)
             if fn is None:
                 continue
@@ -255,7 +255,7 @@ class Bot:
 
     def settle_due(self) -> None:
         cache: dict[str, Market | None] = {}
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             for pos in runtime.engine.open_positions():
                 slug = pos["market_slug"]
                 now = self.clock()
@@ -623,9 +623,10 @@ class Bot:
         return lines
 
     def _totals(self) -> str:
-        total_bal = sum(rt.engine.stats()["balance"] for rt in self.runtimes)
-        total_eq = sum(rt.engine.stats()["equity"] for rt in self.runtimes)
-        total_pnl = sum(rt.engine.stats()["pnl"] for rt in self.runtimes)
+        runtimes = self._unique_runtimes()
+        total_bal = sum(rt.engine.stats()["balance"] for rt in runtimes)
+        total_eq = sum(rt.engine.stats()["equity"] for rt in runtimes)
+        total_pnl = sum(rt.engine.stats()["pnl"] for rt in runtimes)
         return f"∑ Total · 💵 {money(total_bal)} · 📈 equity {money(total_eq)} · PnL {total_pnl:+.2f}"
 
     def status_text(self) -> str:
@@ -643,7 +644,7 @@ class Bot:
             left = max(0, int(market.end_ts - self.clock()))
             lines.append(f"🏦 <code>{esc(market.slug)}</code> · ⏳ {left}s")
         lines.append("━━━━━━━━━━━━━━━━")
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             lines.append("")
             lines.extend(self._account_block(runtime, brief=True))
         lines.append("")
@@ -688,9 +689,19 @@ class Bot:
     def is_live(self) -> bool:
         return any(getattr(rt.engine, "live", False) for rt in self.runtimes)
 
+    def _unique_runtimes(self) -> list[StrategyRuntime]:
+        """Satu runtime per akun (beberapa strategi bisa berbagi akun live)."""
+        seen, out = set(), []
+        for runtime in self.runtimes:
+            if runtime.engine.account in seen:
+                continue
+            seen.add(runtime.engine.account)
+            out.append(runtime)
+        return out
+
     def balance_text(self) -> str:
         lines = ["💰 <b>Accounts</b>", "━━━━━━━━━━━━━━━━"]
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             s = runtime.engine.stats()
             lines.append("")
             lines.append(f"<b>{esc(runtime.spec.name)}</b> · <i>{esc(spec_label(runtime.spec))}</i>")
@@ -708,7 +719,7 @@ class Bot:
 
     def pnl_text(self) -> str:
         lines = ["📈 <b>Profit / Loss</b>", "━━━━━━━━━━━━━━━━"]
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             s = runtime.engine.stats()
             roi = (s["pnl"] / s["start_balance"] * 100) if s["start_balance"] else 0.0
             icon = "🟢" if s["pnl"] >= 0 else "🔴"
@@ -726,7 +737,7 @@ class Bot:
         return "\n".join(lines)
 
     def leaderboard_text(self) -> str:
-        rows = [(rt.spec.name, rt.engine.stats()) for rt in self.runtimes]
+        rows = [(rt.engine.account, rt.engine.stats()) for rt in self._unique_runtimes()]
         rows.sort(key=lambda x: x[1]["pnl"], reverse=True)
         medals = ["🥇", "🥈", "🥉"]
         lines = ["🏆 <b>Leaderboard</b> · ranking by PnL", "━━━━━━━━━━━━━━━━"]
@@ -744,7 +755,7 @@ class Bot:
         since = int(time.time()) - 86400
         lines = ["📅 <b>Ringkasan harian</b> · 24 jam terakhir", "━━━━━━━━━━━━━━━━"]
         total = 0.0
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             w = runtime.engine.window_stats(since)
             s = runtime.engine.stats()
             total += w["pnl"]
@@ -758,7 +769,7 @@ class Bot:
         lines.append(f"∑ PnL 24 jam: <b>{total:+.2f}</b>")
         lines.append("")
         lines.append(self.leaderboard_text())
-        open_pos = sum(rt.engine.stats()["open"] for rt in self.runtimes)
+        open_pos = sum(rt.engine.stats()["open"] for rt in self._unique_runtimes())
         lines.append("")
         lines.append(f"🎯 Posisi open: {open_pos}")
         return "\n".join(lines)
@@ -820,8 +831,8 @@ class Bot:
     def daily_text(self, days: int = 7) -> str:
         days = max(1, min(int(days), 60))
         per_account = {
-            rt.spec.name: {row["day"]: row for row in rt.engine.daily_stats(days)}
-            for rt in self.runtimes
+            rt.engine.account: {row["day"]: row for row in rt.engine.daily_stats(days)}
+            for rt in self._unique_runtimes()
         }
         all_days = sorted({day for rows in per_account.values() for day in rows}, reverse=True)[:days]
         if not all_days:
@@ -859,16 +870,16 @@ class Bot:
 
     def positions_text(self) -> str:
         parts = ["🗂 <b>Posisi terakhir</b>"]
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             parts.append("")
-            parts.append(f"<b>{esc(runtime.spec.name)}</b>")
+            parts.append(f"<b>{esc(runtime.engine.account)}</b>")
             parts.append("<pre>" + esc(runtime.engine.positions_text()) + "</pre>")
         return "\n".join(parts)
 
     def reconcile_text(self) -> str:
         parts = ["🔍 <b>Rekonsiliasi on-chain vs ledger</b>", "━━━━━━━━━━━━━━━━"]
         found = False
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             if not hasattr(runtime.engine, "reconcile"):
                 continue
             found = True
@@ -905,9 +916,9 @@ class Bot:
 
     def history_text(self) -> str:
         parts = ["🧾 <b>Trade terakhir (selesai)</b>"]
-        for runtime in self.runtimes:
+        for runtime in self._unique_runtimes():
             parts.append("")
-            parts.append(f"<b>{esc(runtime.spec.name)}</b>")
+            parts.append(f"<b>{esc(runtime.engine.account)}</b>")
             parts.append("<pre>" + esc(runtime.engine.history_text(5)) + "</pre>")
         return "\n".join(parts)
 
