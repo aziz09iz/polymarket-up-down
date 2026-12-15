@@ -9,8 +9,10 @@ from btc_updown.redeem import (
     CTF_ADDRESS,
     RedeemError,
     Redeemer,
+    approve_usdc,
     position_balance,
     redeem_calldata,
+    usdc_allowance,
 )
 
 try:
@@ -50,6 +52,17 @@ class FakeRPC:
 
 KEY = Account.create().key.hex() if ETH_AVAILABLE else ""
 ADDRESS = Account.from_key(KEY).address if ETH_AVAILABLE else ""
+
+
+class AllowanceRPC:
+    def __init__(self, value):
+        self.value = value
+
+    def eth_call(self, to, data):
+        return hex(self.value)
+
+    def estimate_gas(self, tx):
+        return 70_000
 
 
 def make_market(resolved="Up", condition="0x" + "11" * 32):
@@ -117,6 +130,52 @@ class TestRedeem(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             with self.assertRaises(RedeemError):
                 redeemer.redeem(make_market(), dry_run=False)
+
+    def test_rpc_failover_to_backup(self):
+        from btc_updown.redeem import PolygonRPC
+
+        calls = []
+
+        def fake_post(url, payload, timeout=20):
+            calls.append(url)
+            if "primary" in url:
+                raise OSError("connection reset")
+            return {"jsonrpc": "2.0", "id": payload["id"], "result": "0x89"}
+
+        env = {"POLYGON_RPC_URL": "https://primary.invalid", "POLYGON_RPC_URL_2": "https://backup.invalid"}
+        with mock.patch.dict(os.environ, env), mock.patch("btc_updown.redeem.post_json", fake_post):
+            self.assertEqual(PolygonRPC().chain_id(), 137)
+        self.assertEqual(calls, ["https://primary.invalid", "https://backup.invalid"])
+
+    def test_rpc_all_endpoints_fail(self):
+        from btc_updown.redeem import PolygonRPC
+
+        def fake_post(url, payload, timeout=20):
+            raise OSError("down")
+
+        env = {"POLYGON_RPC_URL": "https://a.invalid", "POLYGON_RPC_URL_2": "https://b.invalid"}
+        with mock.patch.dict(os.environ, env), mock.patch("btc_updown.redeem.post_json", fake_post):
+            with self.assertRaises(RedeemError):
+                PolygonRPC().chain_id()
+
+    def test_usdc_allowance(self):
+        self.assertEqual(usdc_allowance(AllowanceRPC(5_000_000), ADDRESS, "0x" + "33" * 20), 5_000_000)
+
+    def test_approve_already_enough(self):
+        out = approve_usdc(AllowanceRPC(50_000_000), KEY, "0x" + "33" * 20, 25)
+        self.assertEqual(out["status"], "already-approved")
+
+    def test_approve_dry_run(self):
+        out = approve_usdc(AllowanceRPC(0), KEY, "0x" + "33" * 20, 25, dry_run=True)
+        self.assertEqual(out["status"], "dry-run")
+        self.assertEqual(out["amount"], 25)
+
+    def test_approve_sends_transaction(self):
+        rpc = FakeRPC({})
+        out = approve_usdc(rpc, KEY, "0x" + "33" * 20, 25, dry_run=False)
+        self.assertEqual(out["status"], "sent")
+        raw = bytes.fromhex(rpc.sent[0][2:] if rpc.sent[0].startswith("0x") else rpc.sent[0])
+        self.assertEqual(Account.recover_transaction(raw), ADDRESS)
 
     def test_missing_private_key(self):
         with self.assertRaises(RedeemError):

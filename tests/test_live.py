@@ -40,6 +40,9 @@ class FakeClient:
     def get_neg_risk(self, token):
         return False
 
+    def get_exchange_address(self):
+        return "0x" + "33" * 20
+
 
 class FakeMarkets:
     def fetch_market(self, slug):
@@ -93,6 +96,9 @@ class FakeRPC:
 
     def eth_call(self, to, data):
         return hex(self.balance)
+
+    def estimate_gas(self, tx):
+        return 70_000
 
 
 class FakeRedeemer:
@@ -169,6 +175,46 @@ class TestLiveEngine(unittest.TestCase):
 
     def test_redeem_disabled_by_default(self):
         self.assertIsNone(self.engine.redeem(make_market()))
+
+    def test_auto_reapprove_when_allowance_low(self):
+        engine = LiveEngine(self.broker, ":memory:", 1000.0, "L")
+        calls = []
+        self.broker.collateral_allowance = lambda: 1.0
+        self.broker.ensure_allowance = lambda **kw: calls.append(1) or {"status": "already-approved"}
+        self.broker.wait_for_allowance = lambda target, timeout=120: 100.0
+        try:
+            engine.open_position("m1", "Up", 0.55, 5.0)
+            self.assertEqual(calls, [1])
+        finally:
+            engine.close()
+
+    def test_no_reapprove_when_allowance_enough(self):
+        engine = LiveEngine(self.broker, ":memory:", 1000.0, "L")
+        calls = []
+        self.broker.collateral_allowance = lambda: 100.0
+        self.broker.ensure_allowance = lambda **kw: calls.append(1) or {}
+        try:
+            engine.open_position("m1", "Up", 0.55, 5.0)
+            self.assertEqual(calls, [])
+        finally:
+            engine.close()
+
+    def test_ensure_allowance_dry_run(self):
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"LIVE_PRIVATE_KEY": "0x" + "11" * 32}):
+            out = self.broker.ensure_allowance(rpc=FakeRPC(0), dry_run=True)
+        self.assertEqual(out["status"], "dry-run")
+        self.assertEqual(out["spender"], "0x" + "33" * 20)
+
+    def test_ensure_allowance_already_enough(self):
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"LIVE_PRIVATE_KEY": "0x" + "11" * 32}):
+            out = self.broker.ensure_allowance(rpc=FakeRPC(100_000_000), dry_run=True)
+        self.assertEqual(out["status"], "already-approved")
 
     def test_unverified_fill_keeps_row_for_reconcile(self):
         broker = LiveBroker(LiveLimits(), client=UnverifiedClient(), market_client=FakeMarkets())

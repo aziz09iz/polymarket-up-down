@@ -16,7 +16,7 @@ from .strategy import DEFAULT_STRATEGIES, StrategySpec
 DEFAULT_CONFIG_PATH = Path.cwd() / "config.yaml"
 DEFAULT_ENV_FILE = Path.cwd() / ".env"
 
-NOTIFY_LEVELS = ("all", "trades", "errors", "off")
+NOTIFY_LEVELS = ("all", "trades", "settle", "errors", "off")
 SKIP_ALERT_MODES = ("digest", "each", "off")
 
 

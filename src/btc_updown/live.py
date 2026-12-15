@@ -221,6 +221,50 @@ class LiveBroker:
         except Exception:  # noqa: BLE001 - anggap standar kalau tidak diketahui
             return False
 
+    # -- allowance ---------------------------------------------------------
+    def exchange_address(self) -> str:
+        try:
+            return self.client.get_exchange_address()
+        except Exception as exc:  # noqa: BLE001
+            raise LiveError(f"exchange address tidak tersedia: {exc}") from None
+
+    def ensure_allowance(self, amount: float | None = None, rpc=None, dry_run: bool = False) -> dict:
+        """Siapkan allowance USDC agar order bisa jalan.
+
+        - EOA (signature_type 0): approve on-chain, jumlahnya dibatasi
+          (default ``max(25, max_stake * 20)`` USDC) agar risiko wallet kecil.
+        - Proxy (1/2): minta CLOB menyegarkan allowance lewat endpoint resmi.
+        """
+        amount = amount or max(25.0, self.limits.max_stake * 20)
+        if self.limits.signature_type != 0:
+            try:
+                resp = self.client.update_balance_allowance(
+                    BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise LiveError(f"gagal menyegarkan allowance: {exc}") from None
+            return {"status": "server", "response": str(resp)[:200]}
+
+        from .redeem import PolygonRPC, approve_usdc
+
+        return approve_usdc(
+            rpc or PolygonRPC(),
+            os.environ.get("LIVE_PRIVATE_KEY", ""),
+            self.exchange_address(),
+            amount,
+            dry_run=dry_run,
+        )
+
+    def wait_for_allowance(self, target: float, timeout: float = 120) -> float | None:
+        """Tunggu transaksi approval terkonfirmasi (poll allowance)."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            value = self.collateral_allowance()
+            if value is None or value >= target:
+                return value
+            time.sleep(5)
+        return self.collateral_allowance()
+
 
 class LiveEngine(PaperEngine):
     """Ledger akun live: order nyata lewat LiveBroker, dicatat dari fill aktual."""
@@ -344,6 +388,22 @@ class LiveEngine(PaperEngine):
         )
         self.db.commit()
 
+    def _ensure_allowance(self, stake: float) -> None:
+        """Approve otomatis kalau allowance USDC tidak cukup untuk order ini.
+
+        Dipanggil sebelum setiap order, jadi bot tidak perlu di-restart saat
+        allowance habis.
+        """
+        try:
+            allowance = self.broker.collateral_allowance()
+        except Exception:  # noqa: BLE001 - jangan blok order kalau tidak diketahui
+            return
+        if allowance is None or allowance >= stake:
+            return
+        result = self.broker.ensure_allowance()
+        if result.get("status") == "sent":
+            self.broker.wait_for_allowance(stake)
+
     def open_position(
         self,
         market_slug: str,
@@ -360,6 +420,7 @@ class LiveEngine(PaperEngine):
         if self.position_for(market_slug) is not None:
             return None
         self.guard(stake)
+        self._ensure_allowance(stake)
 
         token = self.broker.token_for(market_slug, side)
         ask = self.broker.best_ask(token) or odds

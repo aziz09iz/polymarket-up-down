@@ -70,7 +70,8 @@ def fmt_pf_stats(stats: dict) -> str:
 
 NOTIFY_KINDS = {
     "all": {"entry", "settle", "skip", "error", "summary"},
-    "trades": {"entry", "settle", "error"},
+    "trades": {"entry", "settle", "error", "summary"},
+    "settle": {"settle", "error", "summary"},
     "errors": {"error"},
     "off": set(),
 }
@@ -911,7 +912,8 @@ class Bot:
             "\n"
             "Pilihan:\n"
             "/notify all · entry, settle, skip, error, ringkasan\n"
-            "/notify trades · entry, settle, error\n"
+            "/notify trades · entry, settle, error, ringkasan\n"
+            "/notify settle · settle, error, ringkasan\n"
             "/notify errors · error saja\n"
             "/notify off · tidak ada alert (balasan command tetap)"
         )

@@ -301,6 +301,20 @@ Kontrak komponen:
 Default **mati**. Bot tidak akan pernah mengirim order nyata tanpa
 `live.enabled: true` **dan** flag `--live`.
 
+### Quickstart pemula (EOA / private key biasa)
+
+```bash
+# 1) isi LIVE_PRIVATE_KEY (wallet khusus, saldo kecil) di .env
+# 2) set live.enabled: true di config.yaml
+python -m btc_updown --live-setup   # cek wallet + saldo + approve USDC
+python -m btc_updown --live         # mulai trading
+```
+
+Approval USDC dilakukan otomatis (jumlahnya dibatasi, default
+`max(25, max_stake x 20)` USDC). Kalau allowance habis saat bot berjalan, bot
+meng-approve ulang otomatis sebelum order berikutnya - tanpa restart.
+`--live` juga otomatis menyiapkan approval kalau belum ada.
+
 > ⚠️ **Risiko**: trading live memakai uang nyata. Kode live belum bisa diuji
 > penuh di lingkungan tanpa dana, jadi wajib diuji dulu dengan stake minimum.
 > Jangan pernah memakai wallet utama.
@@ -319,10 +333,14 @@ Default **mati**. Bot tidak akan pernah mengirim order nyata tanpa
 1. Kirim USDC ke alamat wallet tersebut (jaringan **Polygon**, bukan Ethereum).
 2. Simpan sedikit **POL** untuk gas (dibutuhkan untuk redeem on-chain).
 
-### 3. Approval USDC (sekali)
-Order di CLOB butuh allowance USDC ke exchange Polymarket. Cara termudah:
-buka situs Polymarket/CLOB sekali dengan wallet itu dan setujui approval, atau
-gunakan `client.update_balance_allowance(...)` dari `py-clob-client`.
+### 3. Approval USDC (otomatis)
+Order di CLOB butuh allowance USDC ke exchange Polymarket. Bot mengurus ini:
+
+- `--live-setup` (atau `--live` pertama) mengirim transaksi `approve` USDC ke
+  exchange, menunggu konfirmasi, lalu menampilkan allowance terbaru.
+- Jumlah approval dibatasi (bukan unlimited) agar risiko wallet kecil.
+- Untuk proxy wallet (`signature_type` 1/2), bot memakai endpoint resmi CLOB
+  untuk menyegarkan allowance (butuh relayer/builder credentials).
 
 ### 4. Isi `.env`
 ```bash
@@ -338,7 +356,8 @@ LIVE_API_PASSPHRASE=
 # Alamat wallet yang memegang dana (proxy wallet untuk signature_type 1/2):
 LIVE_FUNDER=
 # RPC Polygon untuk redeem:
-POLYGON_RPC_URL=https://polygon-rpc.com
+POLYGON_RPC_URL=https://polygon-bor-rpc.publicnode.com
+POLYGON_RPC_URL_2=https://polygon.drpc.org  # opsional: endpoint cadangan
 ```
 Jangan commit `.env` (sudah di-gitignore) dan set permission: `chmod 600 .env`.
 

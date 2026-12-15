@@ -147,17 +147,43 @@ def run_live(cfg, tg, args) -> int:
 
     print(
         f"live preflight: address={info['address']} saldo={info['collateral_usdc']:.2f} USDC "
-        f"max_stake={info['max_stake']:.2f} ready={info['ready']}"
+        f"allowance={info.get('allowance_usdc')} max_stake={info['max_stake']:.2f} ready={info['ready']}"
     )
     if args.live_check:
         if tg.enabled:
             tg.send(
                 f"✅ <b>Live check</b>\nWallet <code>{info['address']}</code>\n"
-                f"Saldo {info['collateral_usdc']:.2f} USDC · max stake {info['max_stake']:.2f}"
+                f"Saldo {info['collateral_usdc']:.2f} USDC · max stake {info['max_stake']:.2f}\n"
+                f"Allowance: {info.get('allowance_usdc') if info.get('allowance_usdc') is not None else '-'}"
             )
         return 0
+
+    # Siapkan approval USDC otomatis (EOA) kalau allowance belum cukup.
+    allowance = info.get("allowance_usdc")
+    if allowance is not None and allowance < limits.max_stake:
+        print(f"Allowance USDC {allowance:.2f} < max stake {limits.max_stake:g} - menyiapkan approval...")
+        try:
+            result = broker.ensure_allowance()
+        except LiveError as exc:
+            print(f"⛔ approval gagal: {exc}")
+            return 1
+        print(f"approval: {result.get('status')} tx={result.get('tx', '-')}")
+        if result.get("status") == "sent":
+            current = broker.wait_for_allowance(limits.max_stake)
+            print(f"allowance sekarang: {current}")
+            if tg.enabled:
+                tg.send(
+                    f"🔓 <b>Approval USDC disiapkan</b>\n"
+                    f"Tx <code>{result.get('tx', '')}</code>\n"
+                    f"Allowance: {current}"
+                )
+        info = broker.preflight()
+
+    if args.live_setup:
+        print("✅ Setup selesai (tidak menjalankan trading). Jalankan --live untuk mulai.")
+        return 0
     if not info["ready"]:
-        print("⛔ saldo USDC kurang dari max_stake.")
+        print("⛔ akun belum siap (saldo/allowance USDC kurang dari max_stake).")
         return 1
 
     runtimes = []
@@ -209,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-telegram", action="store_true", help="matikan notifikasi Telegram")
     parser.add_argument("--test-telegram", action="store_true", help="kirim pesan test Telegram lalu keluar")
     parser.add_argument("--live-check", action="store_true", help="cek credential & saldo akun live")
+    parser.add_argument("--live-setup", action="store_true", help="siapkan allowance USDC lalu keluar")
     parser.add_argument("--live", action="store_true", help="eksekusi order nyata (butuh live.enabled)")
     parser.add_argument("--config", default="config.yaml", help="path config.yaml")
     args = parser.parse_args(argv)
@@ -221,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tg = Telegram("" if args.no_telegram else cfg.telegram_bot_token, cfg.telegram_chat_id)
 
-    if args.live_check or args.live:
+    if args.live_check or args.live_setup or args.live:
         return run_live(cfg, tg, args)
 
     if args.test_telegram:

@@ -55,24 +55,33 @@ def _selector(signature: str) -> bytes:
 
 
 class PolygonRPC:
-    """JSON-RPC minimal ke Polygon (tanpa web3)."""
+    """JSON-RPC minimal ke Polygon (tanpa web3), dengan endpoint backup."""
 
     def __init__(self, url: str | None = None, timeout: float = 20):
-        self.url = url or os.environ.get("POLYGON_RPC_URL") or DEFAULT_RPC
+        primary = url or os.environ.get("POLYGON_RPC_URL") or DEFAULT_RPC
+        backup = os.environ.get("POLYGON_RPC_URL_2") or ""
+        self.urls = [u for u in (primary, backup) if u]
+        self.url = self.urls[0]
         self.timeout = timeout
         self._id = 0
 
     def call(self, method: str, params: list):
         self._id += 1
-        resp = post_json(
-            self.url,
-            {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params},
-            timeout=self.timeout,
-        )
-        if not isinstance(resp, dict) or resp.get("error"):
-            err = resp.get("error") if isinstance(resp, dict) else resp
-            raise RedeemError(f"RPC error {method}: {err}")
-        return resp.get("result")
+        payload = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
+        errors = []
+        for url in self.urls:
+            try:
+                resp = post_json(url, payload, timeout=self.timeout)
+            except Exception as exc:  # noqa: BLE001 - coba endpoint berikutnya
+                errors.append(f"{url}: {exc}")
+                continue
+            if not isinstance(resp, dict) or resp.get("error"):
+                err = resp.get("error") if isinstance(resp, dict) else resp
+                errors.append(f"{url}: RPC error {method}: {err}")
+                continue
+            self.url = url  # endpoint yang berhasil dipakai berikutnya
+            return resp.get("result")
+        raise RedeemError("RPC gagal di semua endpoint: " + " | ".join(errors))
 
     def eth_call(self, to: str, data: str):
         return self.call("eth_call", [{"to": to, "data": data}, "latest"])
@@ -113,6 +122,73 @@ def redeem_calldata(condition_id: str, collateral: str = USDC_ADDRESS) -> str:
         [collateral, bytes(32), condition, [1, 2]],
     )
     return "0x" + (_selector("redeemPositions(address,bytes32,bytes32,uint256[])") + payload).hex()
+
+
+def usdc_allowance(rpc, owner: str, spender: str, collateral: str = USDC_ADDRESS) -> int:
+    """Allowance USDC (satuan dasar) dari owner ke spender."""
+    data = "0x" + (
+        _selector("allowance(address,address)") + encode(["address", "address"], [owner, spender])
+    ).hex()
+    result = rpc.eth_call(collateral, data)
+    if not result or result == "0x":
+        return 0
+    return int(result, 16)
+
+
+def approve_usdc(
+    rpc,
+    private_key: str,
+    spender: str,
+    amount_usdc: float,
+    collateral: str = USDC_ADDRESS,
+    dry_run: bool = False,
+) -> dict:
+    """Approve USDC ke exchange Polymarket sekali, supaya order bisa jalan.
+
+    Hanya untuk wallet EOA (private key biasa). Amount dibatasi (bukan unlimited)
+    agar risiko wallet tetap kecil.
+    """
+    if not ETH_AVAILABLE:
+        raise RedeemError("butuh paket eth (install py-clob-client)")
+    if not private_key:
+        raise RedeemError("LIVE_PRIVATE_KEY belum diisi")
+    owner = Account.from_key(private_key).address
+    target = int(round(amount_usdc * 1_000_000))
+
+    current = usdc_allowance(rpc, owner, spender, collateral)
+    if current >= target:
+        return {"status": "already-approved", "owner": owner, "spender": spender,
+                "allowance": current / 1_000_000}
+
+    data = "0x" + (
+        _selector("approve(address,uint256)") + encode(["address", "uint256"], [spender, target])
+    ).hex()
+    gas = 70_000
+    try:
+        gas = int(rpc.estimate_gas({"from": owner, "to": collateral, "data": data}) * 1.2)
+    except RedeemError:
+        pass
+
+    if dry_run:
+        return {"status": "dry-run", "owner": owner, "spender": spender,
+                "amount": amount_usdc, "gas": gas}
+
+    tx = {
+        "to": collateral,
+        "data": data,
+        "value": 0,
+        "chainId": rpc.chain_id(),
+        "nonce": rpc.nonce(owner),
+        "gas": gas,
+        "gasPrice": rpc.gas_price(),
+    }
+    signed = Account.sign_transaction(tx, private_key)
+    raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+    raw_hex = raw.hex() if isinstance(raw, bytes) else raw
+    if not raw_hex.startswith("0x"):
+        raw_hex = "0x" + raw_hex
+    return {"status": "sent", "owner": owner, "spender": spender,
+            "amount": amount_usdc, "tx": rpc.send_raw(raw_hex)}
 
 
 @dataclass

@@ -206,6 +206,13 @@ class TestBotFlow(unittest.TestCase):
         bot.notify("hidden2", "entry")
         bot.notify("shown", "error")
         self.assertEqual(self.tg.messages, ["shown"])
+        self.tg.messages.clear()
+        bot.cfg.notify_level = "settle"
+        bot.notify("s", "settle")
+        bot.notify("e", "entry")
+        bot.notify("x", "error")
+        bot.notify("r", "summary")
+        self.assertEqual(self.tg.messages, ["s", "x", "r"])
 
     def test_apply_setting_updates_yaml(self):
         import tempfile
