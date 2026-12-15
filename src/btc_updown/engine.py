@@ -160,6 +160,7 @@ class PaperEngine:
         fee_bps: float = 0.0,
         fee_rate: float | None = None,
         account: str | None = None,
+        max_price: float | None = None,
     ) -> int | None:
         """Buka posisi paper.
 

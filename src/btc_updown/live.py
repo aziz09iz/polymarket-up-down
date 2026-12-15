@@ -467,11 +467,31 @@ class LiveEngine(PaperEngine):
             before = self.broker.collateral_balance()
         except Exception:  # noqa: BLE001 - fee hanya info tambahan
             before = None
-        try:
-            response = self.broker.buy(token, stake, ask)
-        except Exception:
+        # Kalau book bergeser sesaat, coba lagi dengan ask segar selama masih
+        # dalam batas harga strategi - aturan strategi sudah lolos, jadi order
+        # seharusnya bisa masuk.
+        cap = float(kwargs["max_price"]) if kwargs.get("max_price") is not None else ask
+        response = None
+        last_error = None
+        for _attempt in range(3):
+            try:
+                response = self.broker.buy(token, stake, ask)
+                break
+            except LiveNoFill as exc:
+                last_error = exc
+                fresh = self.broker.best_ask(token)
+                if fresh is None or fresh > cap:
+                    self._set_status(pid, "FAILED")
+                    raise
+                ask = fresh
+                self.db.execute("UPDATE positions SET odds = ? WHERE id = ?", (ask, pid))
+                self.db.commit()
+            except Exception:
+                self._set_status(pid, "FAILED")
+                raise
+        if response is None:
             self._set_status(pid, "FAILED")
-            raise
+            raise last_error
 
         fill = parse_fill(response)
         if fill is None:

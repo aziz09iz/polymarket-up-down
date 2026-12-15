@@ -349,6 +349,7 @@ class Bot:
                 bb=(decision.close, decision.mid, decision.upper, decision.lower),
                 fee_rate=self.cfg.fee_rate if self.cfg.fee_model == "taker" else None,
                 fee_bps=self.cfg.fee_bps,
+                max_price=runtime.spec.max_price,
             )
         except ValueError as exc:
             if getattr(exc, "kind", None) == "no_fill":

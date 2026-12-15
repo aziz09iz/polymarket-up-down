@@ -292,6 +292,41 @@ class TestLiveEngine(unittest.TestCase):
         self.assertIsNotNone(engine.open_position("m1", "Up", 0.55, 5.0))
         self.assertEqual(engine.position_for("m1")["status"], "OPEN")
 
+    def test_retries_with_fresh_ask_within_cap(self):
+        class Moves(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            def get_order_book(self, asset_id):
+                level = SimpleNamespace(price="0.55", size="10")
+                return SimpleNamespace(asks=[level], tick_size="0.01")
+
+            def place_market_order(self, **kw):
+                self.calls += 1
+                if self.calls == 1:
+                    raise LiveNoFill("no orders found to match")
+                return accepted()
+
+        client = Moves()
+        _c, engine = self.make(client=client)
+        self.assertIsNotNone(engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60))
+        self.assertEqual(client.calls, 2)
+
+    def test_no_retry_above_strategy_cap(self):
+        class Expensive(FakeClient):
+            def get_order_book(self, asset_id):
+                level = SimpleNamespace(price="0.62", size="10")
+                return SimpleNamespace(asks=[level], tick_size="0.01")
+
+            def place_market_order(self, **kw):
+                raise LiveNoFill("no orders found to match")
+
+        _c, engine = self.make(client=Expensive())
+        with self.assertRaises(LiveNoFill):
+            engine.open_position("m1", "Up", 0.62, 5.0, max_price=0.60)
+        self.assertEqual(engine.position_for("m1")["status"], "FAILED")
+
     def test_unverified_fill_keeps_row_for_reconcile(self):
         client = FakeClient(
             response=SimpleNamespace(ok=True, order_id="x", making_amount=None, taking_amount=None)
