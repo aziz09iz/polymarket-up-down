@@ -57,8 +57,8 @@ class FakeClient:
     def cancel_all(self):
         return {"canceled": []}
 
-    def redeem_positions(self, condition_id):
-        self.redeemed.append(condition_id)
+    def redeem_positions(self, **kwargs):
+        self.redeemed.append(kwargs)
         return SimpleNamespace(wait=lambda: "0xTX")
 
 
@@ -196,11 +196,46 @@ class TestLiveEngine(unittest.TestCase):
         _client, engine = self.make()
         self.assertIsNone(engine.redeem(FakeMarkets().fetch_market("m1")))
 
-    def test_redeem_via_sdk(self):
+    def test_redeem_via_sdk_uses_winning_position_id(self):
         client, engine = self.make(auto_redeem=True)
-        out = engine.redeem(FakeMarkets().fetch_market("m1"))
+        engine.open_position("m1", "Up", 0.5, 5.0)
+        engine.settle("m1", "Up")
+        market = FakeMarkets().fetch_market("m1")
+        market.resolved_outcome = "Up"
+        out = engine.redeem(market)
         self.assertEqual(out["status"], "sent")
-        self.assertEqual(client.redeemed, ["0xcond"])
+        self.assertEqual(client.redeemed, [{"position_id": "11"}])
+
+    def test_redeem_already_auto_redeemed_is_quiet(self):
+        from polymarket import UserInputError
+
+        class NoBalance(FakeClient):
+            def redeem_positions(self, **kw):
+                raise UserInputError("Position has no balance to redeem")
+
+        client, engine = self.make(client=NoBalance(), auto_redeem=True)
+        engine.open_position("m1", "Up", 0.5, 5.0)
+        engine.settle("m1", "Up")
+        market = FakeMarkets().fetch_market("m1")
+        market.resolved_outcome = "Up"
+        out = engine.redeem(market)
+        self.assertEqual(out["status"], "nothing-to-redeem")
+
+    def test_fee_formula_when_balance_read_is_stale(self):
+        _client, engine = self.make()
+        engine.open_position("m1", "Up", 0.5, 5.0, fee_rate=0.05)
+        pos = engine.position_for("m1")
+        expected = pos["shares"] * 0.05 * pos["odds"] * (1 - pos["odds"])
+        self.assertAlmostEqual(pos["fee"], expected, places=6)
+
+    def test_redeem_skips_lost_position(self):
+        client, engine = self.make(auto_redeem=True)
+        engine.open_position("m1", "Up", 0.5, 5.0)
+        engine.settle("m1", "Down")
+        market = FakeMarkets().fetch_market("m1")
+        market.resolved_outcome = "Down"
+        self.assertIsNone(engine.redeem(market))
+        self.assertEqual(client.redeemed, [])
 
     def test_failed_order_can_retry_same_market(self):
         client = FakeClient(response=rejected())

@@ -265,16 +265,34 @@ class LiveEngine(PaperEngine):
         return min(stake, self.limits.max_stake)
 
     def redeem(self, market, dry_run: bool = False) -> dict | None:
-        """Redeem posisi market yang sudah resolved lewat SDK (gasless)."""
+        """Redeem posisi market yang sudah resolved lewat SDK (gasless).
+
+        Memakai ``position_id`` token pemenang: SDK tidak perlu mencari market
+        dari condition id (lookup itu sering gagal untuk market yang baru tutup).
+        Posisi yang kalah tidak di-redeem karena payout-nya nol.
+        """
         if not self.auto_redeem:
             return None
-        if not market.condition_id:
-            raise ValueError("condition id tidak tersedia")
+        pos = self.position_for(market.slug)
+        if pos is None or pos["status"] != "WON":
+            return None
+        outcome = market.resolved_outcome or pos["side"]
+        token = market.token_for(outcome)
+        if not token:
+            raise ValueError(f"token pemenang {outcome} tidak tersedia")
         if dry_run:
-            return {"status": "dry-run", "market": market.slug, "condition": market.condition_id}
-        handle = self.broker.client.redeem_positions(condition_id=market.condition_id)
-        outcome = handle.wait() if hasattr(handle, "wait") else handle
-        tx = getattr(outcome, "transaction_hash", None) or str(outcome)
+            return {"status": "dry-run", "market": market.slug, "position_id": token}
+        try:
+            handle = self.broker.client.redeem_positions(position_id=token)
+        except PolymarketError as exc:
+            text = str(exc).lower()
+            # AutoRedeemer Polymarket biasanya sudah mengembalikan pUSD lebih dulu.
+            if "no balance to redeem" in text or "no market found" in text:
+                return {"status": "nothing-to-redeem", "market": market.slug,
+                        "reason": str(exc)[:120]}
+            raise
+        result = handle.wait() if hasattr(handle, "wait") else handle
+        tx = getattr(result, "transaction_hash", None) or str(result)
         return {"status": "sent", "market": market.slug, "tx": str(tx)[:300]}
 
     def reconcile(self) -> dict:
@@ -434,6 +452,10 @@ class LiveEngine(PaperEngine):
                 fee = max(0.0, before - self.broker.collateral_balance() - fill[0])
             except Exception:  # noqa: BLE001 - fee hanya info tambahan
                 fee = 0.0
+        fee_rate = kwargs.get("fee_rate")
+        if fee <= 0 and fee_rate:  # endpoint saldo bisa telat; pakai formula resmi
+            price = fill[0] / fill[1]
+            fee = round(fill[1] * fee_rate * price * (1 - price), 6)
         self._apply_fill(pid, *fill, fee=round(fee, 6))
         return pid
 
