@@ -97,6 +97,7 @@ def parse_market(raw: dict) -> Market:
         outcome_prices=prices,
         best_bid=_as_float(raw.get("bestBid")),
         best_ask=_as_float(raw.get("bestAsk")),
+        tick_size=_as_float(raw.get("orderPriceMinTickSize")),
         start_ts=start_ts,
         end_ts=end_ts,
         active=bool(raw.get("active")),
@@ -164,7 +165,11 @@ class PolymarketClient:
 
 
 # -- CLOB WebSocket ---------------------------------------------------------
-def apply_clob_message(asks: dict[str, dict[float, float]], msg: dict) -> None:
+def apply_clob_message(
+    asks: dict[str, dict[float, float]],
+    msg: dict,
+    ticks: dict[str, float] | None = None,
+) -> None:
     """Update state order book dari satu pesan CLOB market channel."""
     if not isinstance(msg, dict):
         return
@@ -191,6 +196,12 @@ def apply_clob_message(asks: dict[str, dict[float, float]], msg: dict) -> None:
     asset = str(msg.get("asset_id") or "")
     if not asset:
         return
+    if etype == "tick_size_change" and ticks is not None:
+        try:
+            ticks[asset] = float(msg["new_tick_size"])
+        except (KeyError, TypeError, ValueError):
+            pass
+        return
     if etype == "book":
         book: dict[float, float] = {}
         for level in msg.get("asks") or []:
@@ -199,6 +210,11 @@ def apply_clob_message(asks: dict[str, dict[float, float]], msg: dict) -> None:
             except (KeyError, TypeError, ValueError):
                 continue
         asks[asset] = book
+        if ticks is not None and msg.get("tick_size") is not None:
+            try:
+                ticks[asset] = float(msg["tick_size"])
+            except (TypeError, ValueError):
+                pass
 
 
 class ClobBookStream:
@@ -208,6 +224,7 @@ class ClobBookStream:
         self.url = url
         self._lock = threading.Lock()
         self._asks: dict[str, dict[float, float]] = {}
+        self._ticks: dict[str, float] = {}
         self._tokens: tuple[str, ...] = ()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -257,6 +274,7 @@ class ClobBookStream:
                     last_ping = time.monotonic()
                     with self._lock:
                         self._asks.clear()  # book lama tidak valid setelah reconnect
+                        self._ticks.clear()
                     while not self._stop.is_set():
                         # Server meminta PING tiap 10 detik agar koneksi hidup.
                         if time.monotonic() - last_ping >= 10:
@@ -273,7 +291,7 @@ class ClobBookStream:
                         messages = payload if isinstance(payload, list) else [payload]
                         with self._lock:
                             for msg in messages:
-                                apply_clob_message(self._asks, msg)
+                                apply_clob_message(self._asks, msg, self._ticks)
             except Exception:  # noqa: BLE001 - reconnect
                 pass
             finally:
@@ -281,6 +299,7 @@ class ClobBookStream:
                     self._conn = None
                 with self._lock:
                     self._asks.clear()  # jangan pakai book basi setelah putus
+                    self._ticks.clear()
             if self._stop.wait(backoff):
                 return
             backoff = min(backoff * 2, 30)
@@ -290,6 +309,10 @@ class ClobBookStream:
             book = self._asks.get(str(token_id)) or {}
             prices = [p for p, size in book.items() if size > 0]
         return min(prices) if prices else None
+
+    def tick_size(self, token_id: str) -> float | None:
+        with self._lock:
+            return self._ticks.get(str(token_id))
 
     def stop(self) -> None:
         self._stop.set()
@@ -326,6 +349,12 @@ class ClobOdds:
             if ask is not None:
                 return ask, "clob-ws"
         return self.client.entry_ask(market, side)
+
+    def tick_for(self, token_id: str | None) -> float | None:
+        """Tick size market dari pesan WS (None kalau belum diketahui)."""
+        if self.stream is None or not token_id:
+            return None
+        return self.stream.tick_size(token_id)
 
     def stop(self) -> None:
         if self.stream is not None:

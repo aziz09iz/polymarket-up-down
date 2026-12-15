@@ -104,6 +104,15 @@ class TestClobMessages(unittest.TestCase):
         )
         self.assertEqual(asks["A"], {0.61: 100.0})
 
+    def test_book_message_stores_tick_size(self):
+        asks, ticks = {}, {}
+        apply_clob_message(
+            asks,
+            {"event_type": "book", "asset_id": "A", "asks": [], "tick_size": "0.001"},
+            ticks,
+        )
+        self.assertEqual(ticks["A"], 0.001)
+
     def test_ignores_unrelated(self):
         asks = {}
         apply_clob_message(asks, {"event_type": "last_trade_price", "asset_id": "A"})

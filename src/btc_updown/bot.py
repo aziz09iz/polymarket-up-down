@@ -354,6 +354,10 @@ class Bot:
     # -- entry -------------------------------------------------------------
     def enter(self, runtime: StrategyRuntime, market: Market, candle: Candle, decision) -> None:
         stake = runtime.engine.entry_stake(self.cfg.stake)
+        token = market.token_for(decision.side)
+        tick = market.tick_size
+        if tick is None and hasattr(self.odds, "tick_for"):
+            tick = self.odds.tick_for(token)
         try:
             pid = runtime.engine.open_position(
                 market.slug,
@@ -366,7 +370,8 @@ class Bot:
                 fee_rate=self.cfg.fee_rate if self.cfg.fee_model == "taker" else None,
                 fee_bps=self.cfg.fee_bps,
                 max_price=runtime.spec.max_price,
-                token=market.token_for(decision.side),
+                token=token,
+                tick=tick,
             )
         except ValueError as exc:
             if getattr(exc, "kind", None) == "no_fill":

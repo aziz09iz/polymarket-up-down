@@ -1,6 +1,7 @@
 """Unit test lapisan live dengan klien SDK tiruan (tanpa network)."""
 
 import unittest
+from decimal import Decimal
 from types import SimpleNamespace
 
 from btc_updown.live import (
@@ -10,6 +11,7 @@ from btc_updown.live import (
     LiveLimits,
     LiveNoFill,
     ceil_to_tick,
+    fit_order_amounts,
     floor_to_tick,
     parse_fill,
     reject_reason,
@@ -93,6 +95,19 @@ class TestParseFill(unittest.TestCase):
         self.assertIn("fok_not_filled", reject_reason(rejected()))
 
 
+class TestFitOrderAmounts(unittest.TestCase):
+    def test_finds_pair_with_taker_at_most_4_decimals(self):
+        amount, price = fit_order_amounts(1.0, 0.60, 0.505, 0.001)
+        self.assertLessEqual(amount, 1.0)
+        self.assertGreaterEqual(price, 0.505)
+        self.assertLessEqual(price, 0.60)
+        taker = Decimal(str(amount)) / Decimal(str(price))
+        self.assertEqual(taker, taker.quantize(Decimal("0.0001")))
+
+    def test_keeps_pair_that_is_already_valid(self):
+        self.assertEqual(fit_order_amounts(1.0, 0.5, 0.4, 0.001), (1.0, 0.5))
+
+
 class TestFloorToTick(unittest.TestCase):
     def test_rounds_down(self):
         self.assertAlmostEqual(floor_to_tick(0.556), 0.55)
@@ -145,6 +160,19 @@ class TestLiveBroker(unittest.TestCase):
     def test_buy_rounds_max_price_up(self):
         self.broker.buy("11", 1.0, 0.5499999)
         self.assertAlmostEqual(self.client.orders[-1]["max_price"], 0.55)
+
+    def test_buy_fits_amounts_on_fine_tick(self):
+        # Tick 0.001: SDK akan membulatkan taker ke 5 desimal; amount disesuaikan.
+        self.broker.buy("11", 1.0, 0.60, floor_price=0.505, tick=0.001)
+        sent = self.client.orders[-1]
+        self.assertLessEqual(sent["amount"], 1.0)
+        self.assertGreaterEqual(sent["max_price"], 0.505)
+        taker = Decimal(str(sent["amount"])) / Decimal(str(sent["max_price"]))
+        self.assertEqual(taker, taker.quantize(Decimal("0.0001")))
+
+    def test_buy_keeps_amount_on_coarse_tick(self):
+        self.broker.buy("11", 1.0, 0.60, floor_price=0.505, tick=0.01)
+        self.assertEqual(self.client.orders[-1]["amount"], 1.0)
 
     def test_no_match_is_classified_as_no_fill(self):
         from polymarket import PolymarketError

@@ -36,6 +36,7 @@ class Market:
     outcome_prices: list[float] = field(default_factory=list)
     best_bid: float | None = None
     best_ask: float | None = None
+    tick_size: float | None = None
     start_ts: int = 0
     end_ts: int = 0
     active: bool = False

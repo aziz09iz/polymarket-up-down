@@ -78,6 +78,41 @@ def floor_to_tick(price: float, tick: float = 0.01) -> float:
     return float(steps * step)
 
 
+def _has_at_most(value: Decimal, places: int) -> bool:
+    return value == value.quantize(Decimal(1).scaleb(-places))
+
+
+def fit_order_amounts(
+    amount: float,
+    price: float,
+    min_price: float | None = None,
+    tick: float = 0.001,
+    max_decimals: int = 4,
+) -> tuple[float, float]:
+    """Pilih (amount, harga) yang taker amount-nya ≤ max_decimals.
+
+    Exchange menolak market BUY dengan taker amount > 4 desimal, sedangkan SDK
+    membulatkan ke 5 desimal untuk market bertick 0.001. Amount (2 desimal)
+    diturunkan minimal, harga dipilih setinggi mungkin di antara ``min_price``
+    dan batas awal, sehingga order tetap dapat match.
+    """
+    amount_d, price_d = Decimal(str(amount)), Decimal(str(price))
+    if _has_at_most(amount_d / price_d, max_decimals):
+        return float(amount_d), float(price_d)
+    floor_d = Decimal(str(min_price)) if min_price else Decimal("0.01")
+    step = Decimal(str(tick)) if tick else Decimal("0.01")
+    m = int((amount_d * 100).to_integral_value(rounding=ROUND_DOWN))
+    while m > 0:
+        amt = Decimal(m) / 100
+        p = price_d
+        while p >= floor_d:
+            if _has_at_most(amt / p, max_decimals):
+                return float(amt), float(p)
+            p = (p - step).quantize(step)
+        m -= 1
+    return float(amount_d), float(price_d)
+
+
 def ceil_to_tick(price: float, tick: float = 0.01) -> float:
     """Bulatkan harga ke atas ke grid tick.
 
@@ -166,11 +201,19 @@ class LiveBroker:
                 "atau LIVE_PRIVATE_KEY di .env"
             )
         wallet = os.environ.get("LIVE_WALLET", "").strip() or None
-        return SecureClient.create(
-            private_key=private_key,
-            wallet=wallet,
-            api_key=env_api_key(),
-        )
+        try:
+            return SecureClient.create(
+                private_key=private_key,
+                wallet=wallet,
+                api_key=env_api_key(),
+            )
+        except PolymarketError as exc:
+            hint = (
+                " (session key mungkin kedaluwarsa - jalankan --setup-session)"
+                if session_key
+                else ""
+            )
+            raise LiveError(f"gagal membuat client: {type(exc).__name__}: {exc}{hint}") from None
 
     # -- account -----------------------------------------------------------
     def collateral_balance(self) -> float:
@@ -222,7 +265,14 @@ class LiveBroker:
         return floor_to_tick(min(prices), tick)
 
     # -- order -------------------------------------------------------------
-    def buy(self, token_id: str, amount: float, price: float):
+    def buy(
+        self,
+        token_id: str,
+        amount: float,
+        price: float,
+        floor_price: float | None = None,
+        tick: float | None = None,
+    ):
         """Market buy FAK (isi sebanyak tersedia, sisa dibatalkan), dibatasi max_stake.
 
         FAK dipakai, bukan FOK: dengan stake kecil di market 5m, order FOK sering
@@ -230,7 +280,9 @@ class LiveBroker:
         """
         if amount > self.limits.max_stake:
             raise LiveError(f"stake {amount} melebihi batas live {self.limits.max_stake}")
-        price = ceil_to_tick(price)
+        if tick is not None and float(tick) < 0.01:
+            amount, price = fit_order_amounts(amount, price, floor_price, float(tick))
+        price = ceil_to_tick(price, tick or 0.01)
         if not (0 < price < 1):
             raise LiveError(f"harga tidak valid: {price}")
         try:
@@ -470,7 +522,9 @@ class LiveEngine(PaperEngine):
         # masih ada ask di bawah batasnya. Harga final tetap dari fill aktual.
         cap = min(float(kwargs.get("max_price") or ask), 0.99)
         try:
-            response = self.broker.buy(token, stake, cap)
+            response = self.broker.buy(
+                token, stake, cap, floor_price=ask, tick=kwargs.get("tick")
+            )
         except Exception:
             self._set_status(pid, "FAILED")
             raise
