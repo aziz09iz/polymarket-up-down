@@ -1,11 +1,13 @@
-# BTC Up/Down 5m · Paper Trading Bot
+# BTC Up/Down 5m · Trading Bot
 
-Bot **paper trading** untuk market *Bitcoin Up or Down 5 menit* di Polymarket.
-Data dari **API publik gratis tanpa API key**, sinyal memakai **Bollinger Band /
-RSI**, dan semua aktivitas dikirim ke **Telegram**.
+Bot untuk market **Bitcoin Up or Down 5 menit** di Polymarket. Bisa berjalan
+sebagai **paper trading** (ledger lokal, tanpa uang) atau **live** lewat SDK
+resmi `polymarket-client` dengan Deposit Wallet + relayer. Data market dan harga
+memakai API publik gratis; strategi memakai **Bollinger Band / RSI**; semua
+aktivitas bisa dikirim ke **Telegram**.
 
-> Paper only: tidak ada order uang nyata, private key, atau transaksi on-chain.
-> Semua posisi dicatat di ledger SQLite lokal.
+Live memakai uang sungguhan - baca [Live trading](#live-trading-opt-in---tutorial-lengkap)
+sebelum mengaktifkannya.
 
 ## Fitur
 
@@ -17,17 +19,14 @@ RSI**, dan semua aktivitas dikirim ke **Telegram**.
 - **Market 5m** dari Polymarket Gamma lewat slug deterministik
   `btc-updown-5m-<epoch aligned 300s>` (termasuk market yang sudah tutup untuk
   settlement).
-- **Multi-strategi & multi-akun**: satu akun paper per strategi, saldo dan
-  statistik terpisah. Tiap strategi bisa diaktifkan/dinonaktifkan dari Telegram
+- **Multi-strategi & multi-akun**: satu akun per strategi, saldo dan statistik
+  terpisah. Tiap strategi bisa diaktifkan/dinonaktifkan dari Telegram
   (`/strategy on|off <nama>`) dan tersimpan di `config.yaml`.
-- **Paper account seperti akun asli**: kas berkurang saat entry (stake + fee),
-  shares, payout $1/share, fee taker resmi Polymarket, exposure/equity, dan
-  riwayat per hari.
-- **Settlement** dari hasil resmi Gamma, fallback spot (harga akhir vs pembuka).
-- **Integrasi live (opt-in)**: SDK resmi `polymarket-client`, order market FOK, dengan
-  guardrail stake, rugi harian, dan jumlah posisi. Default **mati**. Trading
-  lewat Deposit Wallet + session key, redeem kemenangan gasless lewat relayer
-  (`live.auto_redeem`).
+- **Akun seperti akun asli**: kas berkurang saat entry (stake + fee), shares,
+  payout 1 per share, fee taker resmi Polymarket, exposure/equity, riwayat harian.
+- **Settlement** dari hasil resmi Gamma; akun paper boleh memakai fallback spot.
+- **Live (opt-in)** via SDK resmi: order market FOK, guardrail stake / rugi
+  harian / jumlah posisi, redeem gasless lewat relayer.
 - **Telegram (HTML + emoji)**: alert entry/skip/settle/signal/error, ringkasan
   harian, dan command interaktif.
 - **Library-friendly**: komponen `feed`, `odds`, `engine`, `notifier` bisa
@@ -36,9 +35,9 @@ RSI**, dan semua aktivitas dikirim ke **Telegram**.
 
 ## Strategi yang tersedia
 
-Setiap strategi berjalan di akun paper sendiri dan hanya boleh punya **1 posisi
-per market**. Semua keputusan memakai candle 1m yang sudah **closed**, lalu
-difilter `max_price` (odds ask maksimum; `1.01` = tanpa batas).
+Setiap strategi berjalan di akun sendiri dan hanya boleh punya **1 posisi per
+market**. Semua keputusan memakai candle 1m yang sudah **closed**, lalu difilter
+`max_price` (odds ask maksimum; `1.01` = tanpa batas).
 
 ### Berbasis Bollinger Band
 
@@ -46,10 +45,10 @@ difilter `max_price` (odds ask maksimum; `1.01` = tanpa batas).
 |---|---|---|
 | `breakout` | close > upper band → **UP**; close < lower → **DOWN** | `period`, `mult`, `max_price` |
 | `reversal` | kebalikannya (close > upper → DOWN, close < lower → UP) | `period`, `mult` |
-| `bb-rsi-confirm` | breakout **dikonfirmasi** RSI ekstrem searah (upper + RSI ≥ high → UP; lower + RSI ≤ low → DOWN) | `period`, `mult`, `rsi_period`, `low`, `high` |
-| `bb-rsi-early` | breakout yang **belum overextended** (upper + RSI < high → UP; lower + RSI > low → DOWN) | sama |
+| `bb-rsi-confirm` | breakout **dikonfirmasi** RSI ekstrem searah | `period`, `mult`, `rsi_period`, `low`, `high` |
+| `bb-rsi-early` | breakout yang **belum overextended** | sama |
 | `bb-rsi-fade` | breakout saat RSI ekstrem → ambil arah **lawan** | sama |
-| `rsi-band-rev` | ekstrem ganda: RSI ≤ low **dan** close ≤ lower → UP; RSI ≥ high **dan** close ≥ upper → DOWN | sama |
+| `rsi-band-rev` | ekstrem ganda: RSI ≤ low **dan** close ≤ lower → UP; sebaliknya | sama |
 
 ### Berbasis RSI
 
@@ -75,13 +74,17 @@ difilter `max_price` (odds ask maksimum; `1.01` = tanpa batas).
 
 ### Yang aktif sekarang
 
-`config.yaml` menjalankan 2 strategi terbaik dari riset (momentum + harga entry
-murah):
+`config.yaml`:
 
-- **`BB20x2 60c`** - `breakout`, BB 20 / 2σ, max odds 60¢.
-- **`RSI5 mom 60c`** - `rsi-momentum`, RSI 5, threshold 30/70, max odds 60¢.
+- **`RSI5 mom 60c`** - `rsi-momentum`, RSI 5, threshold 30/70, max odds 60¢
+  (`enabled: true`).
+- **`BB20x2 60c`** - `breakout`, BB 20 / 2σ, max odds 60¢ (`enabled: false`).
 
-Temuan riset (24-48 jam data historis): semua varian **momentum/continuation**
+Akun live hanya cocok untuk **satu strategi**; bot hanya menjalankan strategi
+yang `enabled: true` (kalau lebih dari satu, yang pertama dipakai dan bot
+memberi peringatan).
+
+Temuan riset (24-48 jam data historis): varian **momentum/continuation**
 konsisten positif, sedangkan **reversal** (BB reversal, RSI reversal, fade,
 RSI band reversal) konsisten rugi. Filter odds ≤60¢ menaikkan ROI per trade.
 
@@ -97,6 +100,7 @@ strategies:
     low: 30             # opsional: threshold RSI oversold
     high: 70            # opsional: threshold RSI overbought
     rsi_period: 5       # opsional: periode RSI
+    enabled: true
 ```
 
 ## Struktur proyek
@@ -104,57 +108,62 @@ strategies:
 ```
 btc-updown-paper/
 ├── pyproject.toml              # metadata + entry point CLI
-├── requirements.txt            # websockets + pyyaml
+├── requirements.txt            # websockets + pyyaml + polymarket-client
 ├── config.yaml                 # semua setting bot (bisa diubah via /set)
-├── .env.example                # hanya rahasia: token Telegram, akun live
+├── .env.example                # rahasia: Telegram, relayer, owner/session key
 ├── README.md
 ├── data/                       # runtime: paper.db + bot.log (gitignored)
-├── deploy/                     # systemd unit + logrotate config
+├── deploy/                     # systemd unit + logrotate
 ├── src/
 │   └── btc_updown/
 │       ├── __main__.py         # python -m btc_updown
-│       ├── cli.py              # argparse, mode mock/once/test-telegram
+│       ├── cli.py              # argparse: mock/once/live/live-check/setup-session
 │       ├── bot.py              # orkestrasi: market, sinyal, entry, settle
 │       ├── backtest.py         # backtest historis + varian + walk-forward
 │       ├── config.py           # loader config.yaml + .env
 │       ├── models.py           # Candle, Market
 │       ├── indicators.py       # SMA, Bollinger, RSI, EMA, ROC
 │       ├── strategy.py         # semua aturan entry
-│       ├── engine.py           # ledger paper SQLite (multi-akun)
+│       ├── engine.py           # ledger SQLite (multi-akun)
 │       ├── live.py             # eksekusi live via SDK Polymarket + guardrail
-│       ├── live.py             # eksekusi live via SDK Polymarket (Deposit Wallet + relayer)
 │       ├── feeds/              # http, price (WS/REST), polymarket (WS/REST)
 │       └── notify/             # telegram (alert + command)
-└── tests/                      # 115 unit test (unittest), tanpa network
+└── tests/                      # 151 unit test (unittest), tanpa network
 ```
 
 ## Instalasi
 
 ```bash
-cd btc-updown-paper
 python3 -m venv .venv
 .venv/bin/pip install -e .        # atau: pip install -r requirements.txt
-cp .env.example .env             # isi TELEGRAM_BOT_TOKEN / CHAT_ID
+cp .env.example .env             # isi TELEGRAM_BOT_TOKEN / CHAT_ID (opsional)
 ```
 
-Python 3.10+. Dependency: `websockets` (WebSocket; tanpa itu fallback REST) dan
-`pyyaml` (config.yaml).
+Butuh **Python 3.11+** (dibutuhkan `polymarket-client`). Dependency utama:
+`websockets` (WebSocket; tanpa itu fallback REST), `pyyaml` (config.yaml), dan
+`polymarket-client` (hanya untuk mode live).
 
 ## Menjalankan
 
 ```bash
-.venv/bin/python -m btc_updown            # bot jalan terus
+.venv/bin/python -m btc_updown                  # bot paper jalan terus
 .venv/bin/python -m btc_updown --once --verbose
-.venv/bin/python -m btc_updown --mock     # simulasi 2 akun tanpa network
+.venv/bin/python -m btc_updown --mock           # simulasi 2 akun tanpa network
 .venv/bin/python -m btc_updown --test-telegram
 .venv/bin/python -m btc_updown --no-telegram
 .venv/bin/python -m btc_updown --config /path/config.yaml
+
+# live (lihat tutorial di bawah)
+.venv/bin/python -m btc_updown --setup-session  # otorisasi session key (sekali)
+.venv/bin/python -m btc_updown --live-setup     # approval trading gasless
+.venv/bin/python -m btc_updown --live-check     # cek wallet/saldo/allowance
+.venv/bin/python -m btc_updown --live           # trading uang nyata
 ```
 
 Test:
 
 ```bash
-python3 -m unittest discover -s tests -t . -v
+.venv/bin/python -m pytest -q
 ```
 
 ## Backtest
@@ -178,13 +187,13 @@ Dua file, dipisah jelas:
 
 - **`config.yaml`** - semua setting bot. Bisa diubah dari Telegram dengan
   `/set <key> <value>` (komentar dan isi lain file tetap dipertahankan).
-- **`.env`** - hanya rahasia & identitas: `TELEGRAM_BOT_TOKEN`,
-  `TELEGRAM_CHAT_ID`, dan akun live nanti (`LIVE_*`).
+- **`.env`** - hanya rahasia & identitas: token Telegram, owner/session key,
+  relayer API key. Jangan commit `.env` (sudah di-gitignore).
 
 | Key `config.yaml` | Default | Arti |
 |---|---|---|
-| `paper.start_balance` | `1000` | Modal awal tiap akun paper |
-| `paper.stake` | `10` | Taruhan per entry (`/set stake`) |
+| `paper.start_balance` | `1000` | Modal awal tiap akun baru |
+| `paper.stake` | `10` | Taruhan per entry (`/set stake`); live dibatasi `live.max_stake` |
 | `paper.fee_model` / `paper.fee_rate` | `taker` / `0.05` | Fee taker resmi Polymarket (BTC 5m/15m): `fee = shares × rate × p × (1−p)` |
 | `paper.fee_bps` | `0` | Fee flat, hanya jika `fee_model: bps` |
 | `paper.settle_fee_bps` / `paper.slippage_bps` | `0` / `0` | Fee settle & slippage (Polymarket tidak memungut fee settle) |
@@ -206,8 +215,8 @@ Dua file, dipisah jelas:
 | `live.enabled` | `false` | Aktifkan eksekusi live (butuh credential + `--live`) |
 | `live.max_stake` | `5` | Maksimum pUSD per order live |
 | `live.max_daily_loss` | `25` | Blok entry kalau rugi harian tercapai |
-| `live.max_open_positions` | `2` | Maksimum posisi live yang terbuka |
-| `live.auto_redeem` | `false` | Redeem otomatis kemenangan lewat relayer (gasless) |
+| `live.max_open_positions` | `2` | Maksimum posisi live terbuka |
+| `live.auto_redeem` | `false` | Coba redeem kemenangan lewat relayer (gasless) |
 
 ## Command Telegram
 
@@ -222,12 +231,12 @@ Dua file, dipisah jelas:
 | `/leaderboard` | Ranking semua akun berdasarkan PnL (alias `/lb`) |
 | `/history` | Trade terakhir yang selesai per akun |
 | `/positions` | Posisi terakhir per akun |
-| `/reconcile` | Cocokkan shares on-chain vs ledger live (butuh redeem aktif) |
+| `/reconcile` | Cocokkan shares on-chain vs ledger live |
 | `/strategy` | Strategi aktif & parameternya |
 | `/strategy on\|off <nama>` | Aktifkan/nonaktifkan satu strategi (tersimpan di config) |
 | `/settings` | Konfigurasi aktif |
 | `/set <key> <value>` | Ubah setting (stake, poll, cutoff, skip_alerts, notify, signal, daily_summary, daily_summary_hour) |
-| `/notify [level]` | Level notifikasi: `all`, `trades`, `errors`, `off` |
+| `/notify [level]` | Level notifikasi: `all`, `trades`, `settle`, `errors`, `off` |
 | `/signal [on\|off]` | Alert sinyal on/off + status sinyal sekarang |
 | `/pause` | Berhenti buka posisi baru (posisi lama tetap settle) |
 | `/resume` | Lanjut setelah pause |
@@ -268,12 +277,12 @@ sudo cp deploy/btc-updown-paper.logrotate /etc/logrotate.d/btc-updown-paper
 ```
 tiap POLL_SECONDS:
   Telegram commands ──► pause / resume / set / notify / signal / daily / ...
-  settle posisi OPEN ──► Gamma resolved? ──► engine.settle ──► alert
+  settle posisi OPEN ──► Gamma resolved? ──► engine.settle ──► alert ──► redeem
   market sekarang   ──► Gamma /markets?slug=btc-updown-5m-<ts>
        └─► CLOB WS subscribe token Up/Down (odds real-time)
   candle BTC 1m     ──► Binance WS ──(stale/putus)──► REST Binance/OKX/Coinbase
   tiap strategi     ──► sinyal (BB / RSI / follow / ...) ──► odds ≤ max_price?
-       └─► buka posisi paper ──► alert Telegram
+       └─► buka posisi (paper / live FOK) ──► alert Telegram
 ```
 
 ## Integrasi sebagai library
@@ -294,61 +303,69 @@ Kontrak komponen:
 - `feed`: `closed_candles(limit)`, `get_candles(limit)`, `stop()`
 - `odds`: `update_market(market)`, `entry_ask(market, side) -> (harga, sumber)`, `stop()`
 - `tg`: `send(text)`, `poll() -> [(chat_id, text)]`, opsional `set_commands`, `start_listener`, `stop_listener`, `drain`
-- `engine`: `PaperEngine` (`open_position`, `settle`, `stats`, `daily_stats`, ...)
+- `engine`: `PaperEngine` (`open_position`, `settle`, `stats`, `daily_stats`,
+  `entry_stake`, ...); `LiveEngine` menambahkan `redeem`, `reconcile`
 
 ## Live trading (opt-in) - tutorial lengkap
 
-Default **mati**. Bot tidak akan pernah mengirim order nyata tanpa
-`live.enabled: true` **dan** flag `--live`.
+Default **mati**. Bot tidak akan mengirim order nyata tanpa `live.enabled: true`
+**dan** flag `--live`.
 
 Live memakai **Deposit Wallet** (smart wallet Polymarket) milik signer, bukan
 EOA langsung. Transaksi wallet (approval, redeem, otorisasi session key) dikirim
-**gasless** lewat relayer Polymarket, dan bot trading dengan **session key**
+**gasless** lewat relayer Polymarket, dan bot trading memakai **session key**
 sehingga owner key tidak perlu disimpan di proses bot.
 
 ```bash
 # 1) isi LIVE_PRIVATE_KEY (owner), RELAYER_API_KEY, RELAYER_API_KEY_ADDRESS di .env
 # 2) set live.enabled: true di config.yaml
 python -m btc_updown --setup-session   # buat + otorisasi session key (gasless)
+python -m btc_updown --live-setup      # approval trading (gasless)
 python -m btc_updown --live-check      # cek wallet, saldo pUSD, allowance
 python -m btc_updown --live            # mulai trading
 ```
 
-> ⚠️ **Risiko**: trading live memakai uang nyata. Mulai dari `max_stake: 1` dan
-> jangan pernah memakai wallet utama.
+> ⚠️ **Risiko**: trading live memakai uang nyata. Mulai dari `max_stake: 1`,
+> pantau terus, dan jangan pernah memakai wallet utama.
 
 ### 0. Prasyarat
+
 - Akun Polymarket (Deposit Wallet) - dibuat otomatis saat login di polymarket.com.
 - **pUSD** (Polymarket USD) di Deposit Wallet. Deposit/convert lewat UI Polymarket.
 - **Relayer API key** dari polymarket.com → Settings → API Keys → Relayer API Keys.
 - `polymarket-client` terpasang: `pip install polymarket-client`.
-- Paham bahwa semua kemenangan tetap berupa shares sampai di-redeem.
+- Paham bahwa kemenangan tetap berupa shares sampai di-redeem (atau dibayar
+  otomatis oleh AutoRedeemer Polymarket).
 
 ### 1. Wallet & signer
+
 - Trading memakai **Deposit Wallet**, smart wallet milik signer. Alamatnya
-  diturunkan dari signer (`LIVE_WALLET` opsional, SDK bisa menurunkannya).
-- `LIVE_PRIVATE_KEY` adalah owner Deposit Wallet. Bot hanya memakainya sekali
-  saat `--setup-session`; setelah itu bot memakai session key terbatas (180 hari).
-- Session key adalah EOA terpisah yang **diotorisasi** oleh owner - private key
-  owner tidak disimpan di proses bot.
+  diturunkan dari signer (`LIVE_WALLET` opsional; SDK menurunkannya).
+- `LIVE_PRIVATE_KEY` adalah owner Deposit Wallet. Bot hanya memakainya saat
+  `--setup-session`; setelah itu bot memakai session key terbatas (180 hari).
+- Session key adalah EOA terpisah yang **diotorisasi** owner - private key owner
+  tidak disimpan di proses bot.
 
 ### 2. Isi pUSD
+
 1. Deposit ke akun Polymarket lewat UI (bridge/convert otomatis menjadi pUSD di Polygon).
-2. pUSD adalah kolateral untuk semua trading; USDC/USDC.e di EOA tidak dipakai langsung.
+2. pUSD adalah kolateral semua trading; USDC/USDC.e di EOA tidak dipakai langsung.
 
 ### 3. Approval trading (gasless)
+
 `--live-setup` memanggil `setup_trading_approvals()`: pUSD di-approve ke exchange
 Polymarket dan PositionManager di-approve ke router. Transaksi dikirim lewat
 relayer, jadi tidak butuh gas POL dari wallet.
 
 ### 4. Isi `.env`
+
 ```bash
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
 
 # Owner Deposit Wallet (hanya dipakai --setup-session)
 LIVE_PRIVATE_KEY=...
-# Diisi otomatis oleh --setup-session (yang dipakai bot saat trading)
+# Diisi otomatis oleh --setup-session (dipakai bot saat trading)
 LIVE_SESSION_PRIVATE_KEY=
 # Opsional; default = Deposit Wallet turunan dari signer
 LIVE_WALLET=
@@ -357,18 +374,21 @@ LIVE_WALLET=
 RELAYER_API_KEY=
 RELAYER_API_KEY_ADDRESS=
 ```
+
 Jangan commit `.env` (sudah di-gitignore) dan set permission: `chmod 600 .env`.
 
 ### 5. Session key
+
 `--setup-session` membuat keypair baru, mengotorisasinya dengan scope `CLOB`
 lewat relayer, lalu menyimpan private key-nya ke `.env`. Key ini kedaluwarsa
 180 hari; jalankan ulang `--setup-session` kalau habis.
 
 ### 6. Atur limit di `config.yaml`
+
 ```yaml
 live:
   enabled: true
-  max_stake: 1          # mulai kecil!
+  max_stake: 1           # mulai kecil!
   max_daily_loss: 5
   max_open_positions: 1
   auto_redeem: false     # nyalakan setelah yakin
@@ -376,42 +396,51 @@ live:
 
 Hanya strategi dengan `enabled: true` yang dijalankan di akun live. Kalau lebih
 dari satu aktif, bot memakai yang pertama dan memberi peringatan (akun live
-dirancang untuk satu strategi).
+dirancang untuk satu strategi). Stake entry live = `min(paper.stake, live.max_stake)`.
 
 ### 7. Preflight (tidak mengirim order)
+
 ```bash
 python -m btc_updown --live-check
 ```
-Ini menampilkan alamat Deposit Wallet, saldo pUSD, dan allowance, serta mengirim
+
+Menampilkan alamat Deposit Wallet, saldo pUSD, dan allowance, serta mengirim
 hasilnya ke Telegram. Kalau muncul `⛔ live error`, credential belum benar.
 
 ### 8. Jalankan live
+
 ```bash
 python -m btc_updown --live
 ```
+
 Bot akan: preflight → alert "LIVE TRADING AKTIF" → jalankan strategi dengan akun
-`LIVE <nama strategi>` → order market FOK (isi atau batal) lewat CLOB.
+`LIVE <nama strategi>` → order market FOK (isi atau batal) lewat CLOB. Saldo
+ledger live dimulai dari saldo pUSD sebenarnya di wallet.
 
 ### 9. Redeem otomatis (opsional)
+
 Set `live.auto_redeem: true` **setelah** yakin:
-- Setiap market live disettle, bot memanggil `redeem_positions(...)` lewat SDK,
-  sehingga pUSD hasil kemenangan kembali ke Deposit Wallet.
+
+- Saat market live disettle, bot mencoba `redeem_positions(...)` lewat SDK.
+- Polymarket punya **AutoRedeemer** yang biasanya sudah membayarkan pUSD lebih
+  dulu; kalau shares sudah habis, bot mencatat `nothing-to-redeem` (bukan error).
 - Transaksi redeem dikirim gasless lewat relayer (tidak butuh POL).
-- Tanpa fitur ini, kemenangan tetap sebagai shares sampai kamu redeem manual.
 - Akun live **tidak** memakai fallback spot: posisi menunggu resolusi resmi
   Gamma. Redeem yang gagal dicoba ulang otomatis dengan backoff.
 
 ### 10. Menghentikan & memantau
+
 - `/pause` di Telegram = berhenti buka posisi baru (posisi lama tetap settle).
 - `/resume` = lanjut.
 - Berhenti total: `Ctrl+C` atau `sudo systemctl stop btc-updown-paper`.
 - Pantau `/balance`, `/pnl`, `/daily`, dan alert settle/redeem.
 
 ### Checklist sebelum menaikkan stake
+
 - [ ] Berjalan minimal beberapa hari dengan stake minimum.
 - [ ] Fill rate & harga entry sesuai ekspektasi (bandingkan dengan paper).
 - [ ] Tidak ada order ditolak / redeem gagal.
-- [ ] Saldo on-chain cocok dengan ledger bot.
+- [ ] Saldo on-chain cocok dengan ledger bot (`/reconcile`).
 - [ ] Baru naikkan `max_stake` bertahap.
 
 ## Kontrak & alamat (Polygon, chain id 137)
@@ -442,7 +471,7 @@ Nilai ini diambil dari konfigurasi resmi SDK `polymarket-client`
 ## FAQ
 
 **Spek VPS minimum?** 1 vCPU, 512 MB RAM (1 GB lebih nyaman), disk 5-10 GB,
-Linux dengan Python 3.10+, dan koneksi keluar saja (tidak perlu port terbuka).
+Linux dengan Python 3.11+, dan koneksi keluar saja (tidak perlu port terbuka).
 Bot ringan (~100-200 MB RAM, CPU hampir idle); pemakaian disk terbesar ada di
 venv `polymarket-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
 Untuk 24/7, pilih lokasi VPS yang tidak ter-geoblock Polymarket.
@@ -455,11 +484,14 @@ strategi** agar tiap strategi punya saldo, riwayat, dan metrik sendiri.
 
 ## Catatan & asumsi
 
-- **Paper only** - tidak ada jalur uang nyata di kode ini.
+- **Paper mode** tidak menyentuh uang nyata; **live mode** (`--live`) memakai
+  pUSD sungguhan lewat Deposit Wallet.
 - Harga entry memakai **ask** (harga beli sebenarnya), bukan mid price.
 - Fee mengikuti formula resmi Polymarket (`shares × rate × p × (1−p)`, taker
-  only); tidak ada fee saat settle.
+  only); tidak ada fee saat settle. Di live, fee diambil dari selisih saldo
+  wallet (fallback: formula resmi).
 - Bollinger/RSI memakai harga spot Binance/USDT, bukan oracle Chainlink yang
   dipakai resolusi - ini pendekatan strategi, bukan replikasi resolusi.
-- Fallback settlement (harga akhir vs pembuka) hanyalah perkiraan.
-- Profitabilitas tidak dijamin; ini alat eksperimen paper trading.
+- Fallback settlement (harga akhir vs pembuka) hanyalah perkiraan dan tidak
+  dipakai akun live.
+- Profitabilitas tidak dijamin. Uji dengan stake minimum.
