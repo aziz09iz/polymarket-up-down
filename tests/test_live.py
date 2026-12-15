@@ -426,8 +426,9 @@ class TestLiveEngine(unittest.TestCase):
                 raise LiveError("limit ditolak")
 
         _c, engine = self.make(client=NoBook())
-        with self.assertRaises(LiveNoFill):
+        with self.assertRaises(LiveError) as ctx:
             engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60)
+        self.assertIn("backup limit gagal", str(ctx.exception))
         self.assertEqual(engine.position_for("m1")["status"], "FAILED")
 
     def test_resting_limit_placed_when_fak_no_fill(self):
