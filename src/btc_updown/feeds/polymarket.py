@@ -168,23 +168,15 @@ def apply_clob_message(asks: dict[str, dict[float, float]], msg: dict) -> None:
     """Update state order book dari satu pesan CLOB market channel."""
     if not isinstance(msg, dict):
         return
-    asset = str(msg.get("asset_id") or "")
-    if not asset:
-        return
     etype = msg.get("event_type")
-    if etype == "book":
-        book: dict[float, float] = {}
-        for level in msg.get("asks") or []:
-            try:
-                book[float(level["price"])] = float(level.get("size", 0))
-            except (KeyError, TypeError, ValueError):
-                continue
-        asks[asset] = book
-    elif etype == "price_change":
-        book = asks.setdefault(asset, {})
-        for change in msg.get("changes") or []:
-            if str(change.get("side", "")).upper() != "SELL":
+    if etype == "price_change":
+        # Format sejak Sep 2025: price_changes[] berisi asset_id per level;
+        # tidak ada asset_id di level atas pesan.
+        for change in msg.get("price_changes") or []:
+            asset = str(change.get("asset_id") or "")
+            if not asset or str(change.get("side", "")).upper() != "SELL":
                 continue  # SELL = sisi ask
+            book = asks.setdefault(asset, {})
             try:
                 price = float(change["price"])
                 size = float(change.get("size", 0))
@@ -194,6 +186,19 @@ def apply_clob_message(asks: dict[str, dict[float, float]], msg: dict) -> None:
                 book.pop(price, None)
             else:
                 book[price] = size
+        return
+
+    asset = str(msg.get("asset_id") or "")
+    if not asset:
+        return
+    if etype == "book":
+        book: dict[float, float] = {}
+        for level in msg.get("asks") or []:
+            try:
+                book[float(level["price"])] = float(level.get("size", 0))
+            except (KeyError, TypeError, ValueError):
+                continue
+        asks[asset] = book
 
 
 class ClobBookStream:
@@ -249,9 +254,18 @@ class ClobBookStream:
                         self._conn = ws
                     ws.send(json.dumps({"assets_ids": tokens, "type": "market"}))
                     backoff = 1
-                    for raw in ws:
-                        if self._stop.is_set():
-                            break
+                    last_ping = time.monotonic()
+                    with self._lock:
+                        self._asks.clear()  # book lama tidak valid setelah reconnect
+                    while not self._stop.is_set():
+                        # Server meminta PING tiap 10 detik agar koneksi hidup.
+                        if time.monotonic() - last_ping >= 10:
+                            ws.send("PING")
+                            last_ping = time.monotonic()
+                        try:
+                            raw = ws.recv(timeout=1)
+                        except TimeoutError:
+                            continue
                         try:
                             payload = json.loads(raw)
                         except json.JSONDecodeError:
@@ -265,6 +279,8 @@ class ClobBookStream:
             finally:
                 with self._conn_lock:
                     self._conn = None
+                with self._lock:
+                    self._asks.clear()  # jangan pakai book basi setelah putus
             if self._stop.wait(backoff):
                 return
             backoff = min(backoff * 2, 30)

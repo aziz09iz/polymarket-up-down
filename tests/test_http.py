@@ -1,67 +1,63 @@
 """Unit test retry/backoff HTTP (tanpa network)."""
 
 import unittest
-import urllib.error
 from unittest import mock
+
+import httpx
 
 from btc_updown.feeds import http as http_mod
 
 
 class _Resp:
-    def __enter__(self):
-        return self
+    def __init__(self, status=200, text='{"ok": true}', headers=None):
+        self.status_code = status
+        self.text = text
+        self.headers = headers or {}
 
-    def __exit__(self, *args):
-        return False
 
-    def read(self):
-        return b'{"ok": true}'
+class _Client:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def request(self, method, url, **kwargs):
+        self.calls += 1
+        item = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class TestRetry(unittest.TestCase):
-    def test_retries_transient_error_then_succeeds(self):
-        calls = {"n": 0}
-
-        def fake_urlopen(req, timeout=20):
-            calls["n"] += 1
-            if calls["n"] < 3:
-                raise urllib.error.URLError("connection reset")
-            return _Resp()
-
-        with mock.patch.object(http_mod.urllib.request, "urlopen", fake_urlopen), \
+    def _run(self, client, fn, **kwargs):
+        with mock.patch.object(http_mod, "_client", lambda: client), \
              mock.patch.object(http_mod.time, "sleep", lambda _s: None):
-            self.assertEqual(http_mod.get_json("https://example.com/x"), {"ok": True})
-        self.assertEqual(calls["n"], 3)
+            return fn("https://example.com/x", **kwargs)
+
+    def test_retries_transient_error_then_succeeds(self):
+        client = _Client([httpx.ConnectError("reset"), httpx.ConnectError("reset"), _Resp()])
+        self.assertEqual(self._run(client, http_mod.get_json), {"ok": True})
+        self.assertEqual(client.calls, 3)
 
     def test_gives_up_after_retries(self):
-        calls = {"n": 0}
-
-        def always_fail(req, timeout=20):
-            calls["n"] += 1
-            raise urllib.error.URLError("connection reset")
-
-        with mock.patch.object(http_mod.urllib.request, "urlopen", always_fail), \
-             mock.patch.object(http_mod.time, "sleep", lambda _s: None):
-            with self.assertRaises(urllib.error.URLError):
-                http_mod.get_json("https://example.com/x", retries=2)
-        self.assertEqual(calls["n"], 3)
+        client = _Client([httpx.ConnectError("reset")])
+        with self.assertRaises(httpx.HTTPError):
+            self._run(client, http_mod.get_json, retries=2)
+        self.assertEqual(client.calls, 3)
 
     def test_retries_429_with_retry_after(self):
-        calls = {"n": 0}
-
-        def fake_urlopen(req, timeout=20):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise urllib.error.HTTPError(
-                    req.full_url, 429, "rate limited", {"Retry-After": "2"}, None
-                )
-            return _Resp()
-
+        client = _Client([_Resp(status=429, headers={"Retry-After": "2"}), _Resp()])
         slept = []
-        with mock.patch.object(http_mod.urllib.request, "urlopen", fake_urlopen), \
+        with mock.patch.object(http_mod, "_client", lambda: client), \
              mock.patch.object(http_mod.time, "sleep", slept.append):
             self.assertEqual(http_mod.get_json("https://example.com/x"), {"ok": True})
         self.assertIn(2.0, slept)
+
+    def test_http_error_carries_status(self):
+        client = _Client([_Resp(status=404, text="not found")])
+        with self.assertRaises(http_mod.HttpError) as ctx:
+            self._run(client, http_mod.get_json, retries=0)
+        self.assertEqual(ctx.exception.status, 404)
 
 
 if __name__ == "__main__":

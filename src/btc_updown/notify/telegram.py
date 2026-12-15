@@ -49,6 +49,7 @@ class Telegram:
         self.token = (token or "").strip()
         self.chat_id = str(chat_id or "").strip()
         self.offset = 0
+        self.wake_event: threading.Event | None = None  # di-set loop utama (opsional)
         self._queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self._listener: threading.Thread | None = None
         self._listener_stop = threading.Event()
@@ -151,6 +152,8 @@ class Telegram:
                 chat = msg.get("chat") or {}
                 if text and chat.get("id") is not None:
                     self._queue.put((str(chat["id"]), text))
+                    if self.wake_event is not None:
+                        self.wake_event.set()
 
     def poll(self) -> list[tuple[str, str]]:
         """Ambil command yang sudah masuk queue (non-blocking)."""

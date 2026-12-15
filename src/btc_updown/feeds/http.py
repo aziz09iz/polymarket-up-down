@@ -1,14 +1,16 @@
-"""HTTP helper kecil di atas urllib (tanpa dependency).
+"""HTTP helper kecil di atas satu ``httpx.Client`` bersama.
 
-Request GET di-retry otomatis dengan exponential backoff untuk error jaringan
-sementara dan status 429/5xx (menghormati header Retry-After).
+Satu client dipakai ulang untuk semua request, jadi koneksi TCP/TLS tidak
+dibuka ulang tiap panggilan. Request GET di-retry otomatis dengan exponential
+backoff untuk error jaringan sementara dan status 429/5xx (menghormati header
+Retry-After).
 """
 
 import json
+import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
+
+import httpx
 
 DEFAULT_HEADERS = {
     "User-Agent": "btc-updown-paper/1.0",
@@ -16,6 +18,10 @@ DEFAULT_HEADERS = {
 }
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
+DEFAULT_TIMEOUT = 20.0
+
+_lock = threading.Lock()
+_client_instance: httpx.Client | None = None
 
 
 class HttpError(RuntimeError):
@@ -26,73 +32,99 @@ class HttpError(RuntimeError):
         super().__init__(f"HTTP {status} untuk {url}")
 
 
-def _build_url(url: str, params: dict | None) -> str:
-    if not params:
-        return url
-    clean = {k: v for k, v in params.items() if v is not None}
-    qs = urllib.parse.urlencode(clean)
-    return url + ("&" if "?" in url else "?") + qs
+def _client() -> httpx.Client:
+    """Client bersama (lazy, thread-safe)."""
+    global _client_instance
+    with _lock:
+        if _client_instance is None or _client_instance.is_closed:
+            _client_instance = httpx.Client(
+                timeout=DEFAULT_TIMEOUT,
+                headers=DEFAULT_HEADERS,
+                follow_redirects=True,
+            )
+        return _client_instance
 
 
-def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+def close_client() -> None:
+    """Tutup client bersama (dipakai saat shutdown/test)."""
+    global _client_instance
+    with _lock:
+        if _client_instance is not None:
+            _client_instance.close()
+            _client_instance = None
+
+
+def _retry_after(resp) -> float | None:
     try:
-        value = exc.headers.get("Retry-After")
+        value = resp.headers.get("Retry-After")
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
 
 
-def _read(req: urllib.request.Request, timeout: float, retries: int = 3) -> str:
+def _request(
+    method: str,
+    url: str,
+    *,
+    params: dict | None = None,
+    json_body: dict | None = None,
+    data: dict | None = None,
+    headers: dict | None = None,
+    timeout: float | None = None,
+    retries: int = 3,
+) -> str:
+    if params:
+        params = {k: v for k, v in params.items() if v is not None}
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            body = ""
-            try:
-                body = exc.read().decode("utf-8", "replace")[:500]
-            except Exception:  # noqa: BLE001 - best effort only
-                pass
-            last_error = HttpError(exc.code, req.full_url, body)
-            if exc.code in RETRY_STATUS and attempt < retries:
-                wait = _retry_after(exc) or min(2 ** attempt, 8)
-                time.sleep(wait)
-                continue
-            raise last_error from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            resp = _client().request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                data=data,
+                headers=headers,
+                timeout=timeout or DEFAULT_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
             last_error = exc
             if attempt < retries:
-                time.sleep(min(2 ** attempt, 8))
+                time.sleep(min(2**attempt, 8))
                 continue
             raise
+        if resp.status_code in RETRY_STATUS and attempt < retries:
+            time.sleep(_retry_after(resp) or min(2**attempt, 8))
+            continue
+        if resp.status_code >= 400:
+            raise HttpError(resp.status_code, url, (resp.text or "")[:500])
+        return resp.text
     raise last_error  # pragma: no cover - loop selalu return/raise
 
 
 def get_json(url: str, params: dict | None = None, headers: dict | None = None,
              timeout: float = 20, retries: int = 3):
-    req = urllib.request.Request(
-        _build_url(url, params), headers={**DEFAULT_HEADERS, **(headers or {})}
+    return json.loads(
+        _request("GET", url, params=params, headers=headers, timeout=timeout, retries=retries)
     )
-    return json.loads(_read(req, timeout, retries))
 
 
 def post_json(url: str, payload: dict, headers: dict | None = None,
               timeout: float = 20, retries: int = 1):
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={**DEFAULT_HEADERS, "Content-Type": "application/json", **(headers or {})},
+    return json.loads(
+        _request(
+            "POST", url, json_body=payload,
+            headers={"Content-Type": "application/json", **(headers or {})},
+            timeout=timeout, retries=retries,
+        )
     )
-    return json.loads(_read(req, timeout, retries))
 
 
 def post_form(url: str, fields: dict, timeout: float = 20, retries: int = 1):
-    data = urllib.parse.urlencode(fields).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={**DEFAULT_HEADERS, "Content-Type": "application/x-www-form-urlencoded"},
+    return json.loads(
+        _request(
+            "POST", url, data=fields,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=timeout, retries=retries,
+        )
     )
-    return json.loads(_read(req, timeout, retries))

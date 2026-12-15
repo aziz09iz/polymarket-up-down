@@ -161,6 +161,7 @@ class PaperEngine:
         fee_rate: float | None = None,
         account: str | None = None,
         max_price: float | None = None,
+        token: str | None = None,
     ) -> int | None:
         """Buka posisi paper.
 

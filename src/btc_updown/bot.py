@@ -1,5 +1,6 @@
 """Orkestrasi bot: multi-strategi/akun paper, rotasi market, sinyal, Telegram."""
 
+import threading
 import time
 import traceback
 from dataclasses import dataclass, replace
@@ -12,7 +13,12 @@ from .config import (
     update_yaml_scalar,
 )
 from .engine import PaperEngine
-from .feeds.polymarket import ClobOdds, PolymarketClient, market_slug
+from .feeds.polymarket import (
+    MARKET_INTERVAL_SECONDS,
+    ClobOdds,
+    PolymarketClient,
+    market_slug,
+)
 from .feeds.price import PriceFeed
 from .indicators import bollinger
 from .models import DOWN, UP, Candle, Market
@@ -148,6 +154,12 @@ class Bot:
 
         self.running = True
         self.paused = False
+        # Event-driven: bangunkan loop saat candle 1m tutup atau command masuk.
+        self._wake = threading.Event()
+        self._event_driven = False
+        setter = getattr(self.feed, "set_wake_event", None)
+        if setter is not None and setter(self._wake):
+            self._event_driven = True
         self.market: Market | None = None
         self._market_refreshed = 0.0
         self._alerted: set[tuple[str, str, str]] = set()
@@ -215,12 +227,16 @@ class Bot:
         for runtime in self.runtimes:
             for pos in runtime.engine.open_positions():
                 slug = pos["market_slug"]
+                now = self.clock()
+                # Market 5m: tidak perlu panggil Gamma sebelum waktunya berakhir.
+                suffix = slug.rsplit("-", 1)[-1]
+                if suffix.isdigit() and now < int(suffix) + MARKET_INTERVAL_SECONDS:
+                    continue
                 if slug not in cache:
                     cache[slug] = self.market_fn(slug)
                 market = cache[slug]
                 if market is None:
                     continue
-                now = self.clock()
                 if now < market.end_ts:
                     continue
 
@@ -350,6 +366,7 @@ class Bot:
                 fee_rate=self.cfg.fee_rate if self.cfg.fee_model == "taker" else None,
                 fee_bps=self.cfg.fee_bps,
                 max_price=runtime.spec.max_price,
+                token=market.token_for(decision.side),
             )
         except ValueError as exc:
             if getattr(exc, "kind", None) == "no_fill":
@@ -1055,7 +1072,10 @@ class Bot:
                 self.log("telegram set_commands error:", exc)
         if hasattr(self.tg, "start_listener"):
             try:
-                self.tg.start_listener()
+                if self.tg.start_listener():
+                    if hasattr(self.tg, "wake_event"):
+                        self.tg.wake_event = self._wake
+                        self._event_driven = True
             except Exception as exc:  # noqa: BLE001
                 self.log("telegram listener error:", exc)
         ticks = 0
@@ -1078,7 +1098,7 @@ class Bot:
             self.shutdown()
 
     def _idle(self, seconds: float) -> None:
-        """Tunggu sambil tetap memproses command Telegram (respons cepat)."""
+        """Tunggu, tapi bangun lebih awal kalau ada event (candle/command)."""
         end = time.time() + seconds
         while self.running:
             remaining = end - time.time()
@@ -1088,6 +1108,10 @@ class Bot:
                 self.handle_commands()
             except Exception as exc:  # noqa: BLE001 - command error tidak boleh mematikan bot
                 self.log("command error:", exc)
+            if self._event_driven:
+                self._wake.wait(timeout=remaining)
+                self._wake.clear()
+                break
             time.sleep(min(0.5, remaining))
 
     def shutdown(self) -> None:

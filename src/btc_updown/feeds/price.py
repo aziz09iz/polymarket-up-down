@@ -78,6 +78,7 @@ class BinanceKlineStream:
     def __init__(self, store: CandleStore, url: str = BINANCE_WS):
         self.store = store
         self.url = url
+        self.wake_event: threading.Event | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._conn = None
@@ -110,12 +111,17 @@ class BinanceKlineStream:
                     with self._conn_lock:
                         self._conn = ws
                     backoff = 1
+                    last_ts = None
                     for raw in ws:
                         if self._stop.is_set():
                             break
                         candle = parse_binance_kline(raw)
                         if candle is not None:
                             self.store.upsert(candle)
+                            # Candle baru muncul = candle sebelumnya sudah closed.
+                            if last_ts is not None and candle.ts != last_ts and self.wake_event is not None:
+                                self.wake_event.set()
+                            last_ts = candle.ts
             except Exception:  # noqa: BLE001 - reconnect
                 pass
             finally:
@@ -152,6 +158,13 @@ class PriceFeed:
     @property
     def websocket_active(self) -> bool:
         return self.ws is not None
+
+    def set_wake_event(self, event) -> bool:
+        """Bangunkan loop utama saat candle 1m baru (candle lama closed)."""
+        if self.ws is None:
+            return False
+        self.ws.wake_event = event
+        return True
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:

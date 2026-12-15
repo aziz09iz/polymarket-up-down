@@ -292,34 +292,29 @@ class TestLiveEngine(unittest.TestCase):
         self.assertIsNotNone(engine.open_position("m1", "Up", 0.55, 5.0))
         self.assertEqual(engine.position_for("m1")["status"], "OPEN")
 
-    def test_retries_with_fresh_ask_within_cap(self):
-        class Moves(FakeClient):
-            def __init__(self):
-                super().__init__()
-                self.calls = 0
-
-            def get_order_book(self, asset_id):
-                level = SimpleNamespace(price="0.55", size="10")
-                return SimpleNamespace(asks=[level], tick_size="0.01")
-
-            def place_market_order(self, **kw):
-                self.calls += 1
-                if self.calls == 1:
-                    raise LiveNoFill("no orders found to match")
-                return accepted()
-
-        client = Moves()
-        _c, engine = self.make(client=client)
-        self.assertIsNotNone(engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60))
-        self.assertEqual(client.calls, 2)
-
     def test_orders_at_strategy_cap(self):
         # max_price order = batas strategi, bukan ask yang diamati.
         client, engine = self.make()
         engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60)
         self.assertAlmostEqual(client.orders[-1]["max_price"], 0.60)
 
-    def test_gives_up_after_retries(self):
+    def test_cap_is_clamped_below_one(self):
+        client, engine = self.make()
+        engine.open_position("m1", "Up", 0.55, 5.0, max_price=1.01)
+        self.assertAlmostEqual(client.orders[-1]["max_price"], 0.99)
+
+    def test_uses_token_from_bot(self):
+        class NoGamma(FakeMarkets):
+            def fetch_market(self, slug):
+                raise AssertionError("token_for tidak boleh dipanggil")
+
+        client = FakeClient()
+        broker = LiveBroker(LiveLimits(max_stake=5), client=client, market_client=NoGamma())
+        engine = LiveEngine(broker, ":memory:", 100.0, "L", broker.limits)
+        engine.open_position("m1", "Up", 0.55, 5.0, token="22")
+        self.assertEqual(client.orders[-1]["asset_id"], "22")
+
+    def test_no_fill_marks_failed(self):
         class NoBook(FakeClient):
             def place_market_order(self, **kw):
                 raise LiveNoFill("no orders found to match")

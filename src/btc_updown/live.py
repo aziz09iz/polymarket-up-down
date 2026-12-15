@@ -458,33 +458,22 @@ class LiveEngine(PaperEngine):
         stake = self.entry_stake(stake)
         self.guard(stake)
 
-        token = self.broker.token_for(market_slug, side)
-        ask = self.broker.best_ask(token) or odds
+        # Token sudah dipilih Bot dari market yang sama; hindari request Gamma
+        # dan baca order book tambahan tepat sebelum order.
+        token = kwargs.get("token") or self.broker.token_for(market_slug, side)
+        ask = odds
 
         # 1) catat niat dulu, 2) kirim order, 3) verifikasi fill, 4) buka posisi.
         pid = self._insert_intent(market_slug, side, ask, stake, candle_ts, btc_price, bb)
-        try:
-            before = self.broker.collateral_balance()
-        except Exception:  # noqa: BLE001 - fee hanya info tambahan
-            before = None
         # Pakai batas harga strategi sebagai max_price order (bukan ask yang
         # diamati): aturan strategi sudah lolos, jadi entry boleh terisi selama
         # masih ada ask di bawah batasnya. Harga final tetap dari fill aktual.
-        cap = float(kwargs["max_price"]) if kwargs.get("max_price") is not None else ask
-        response = None
-        last_error = None
-        for _attempt in range(3):
-            try:
-                response = self.broker.buy(token, stake, cap)
-                break
-            except LiveNoFill as exc:
-                last_error = exc
-            except Exception:
-                self._set_status(pid, "FAILED")
-                raise
-        if response is None:
+        cap = min(float(kwargs.get("max_price") or ask), 0.99)
+        try:
+            response = self.broker.buy(token, stake, cap)
+        except Exception:
             self._set_status(pid, "FAILED")
-            raise last_error
+            raise
 
         fill = parse_fill(response)
         if fill is None:
@@ -500,18 +489,13 @@ class LiveEngine(PaperEngine):
                 f"order #{pid} terkirim tapi fill tidak bisa diverifikasi - cek /reconcile"
             )
 
-        # Fee taker tidak ada di respons order; ambil dari selisih saldo wallet.
+        # Fee taker tidak ada di respons order; pakai formula resmi dari fill.
         fee = 0.0
-        if before is not None:
-            try:
-                fee = max(0.0, before - self.broker.collateral_balance() - fill[0])
-            except Exception:  # noqa: BLE001 - fee hanya info tambahan
-                fee = 0.0
         fee_rate = kwargs.get("fee_rate")
-        if fee <= 0 and fee_rate:  # endpoint saldo bisa telat; pakai formula resmi
+        if fee_rate:
             price = fill[0] / fill[1]
             fee = round(fill[1] * fee_rate * price * (1 - price), 6)
-        self._apply_fill(pid, *fill, fee=round(fee, 6))
+        self._apply_fill(pid, *fill, fee=fee)
         return pid
 
 

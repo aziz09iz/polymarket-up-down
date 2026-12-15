@@ -76,20 +76,33 @@ class TestClobMessages(unittest.TestCase):
         self.assertEqual(asks["A"], {0.61: 100.0, 0.60: 5.0})
 
     def test_price_change_message(self):
+        # Format sejak Sep 2025: price_changes[] dengan asset_id per level.
         asks = {"A": {0.61: 100.0}}
         apply_clob_message(
             asks,
             {
                 "event_type": "price_change",
-                "asset_id": "A",
-                "changes": [
-                    {"price": "0.61", "side": "SELL", "size": "0"},
-                    {"price": "0.59", "side": "SELL", "size": "10"},
-                    {"price": "0.62", "side": "BUY", "size": "50"},
+                "market": "0xcond",
+                "price_changes": [
+                    {"asset_id": "A", "price": "0.61", "side": "SELL", "size": "0"},
+                    {"asset_id": "A", "price": "0.59", "side": "SELL", "size": "10"},
+                    {"asset_id": "A", "price": "0.62", "side": "BUY", "size": "50"},
+                    {"asset_id": "B", "price": "0.72", "side": "SELL", "size": "7"},
                 ],
             },
         )
         self.assertEqual(asks["A"], {0.59: 10.0})
+        self.assertEqual(asks["B"], {0.72: 7.0})
+
+    def test_price_change_ignores_old_format(self):
+        # Tanpa price_changes[] tidak ada yang dibuang/diubah.
+        asks = {"A": {0.61: 100.0}}
+        apply_clob_message(
+            asks,
+            {"event_type": "price_change", "asset_id": "A",
+             "changes": [{"price": "0.61", "side": "SELL", "size": "0"}]},
+        )
+        self.assertEqual(asks["A"], {0.61: 100.0})
 
     def test_ignores_unrelated(self):
         asks = {}

@@ -85,6 +85,20 @@ class TestBotFlow(unittest.TestCase):
     def engine(self):
         return self.runtime.engine
 
+    def test_settle_skips_gamma_before_market_end(self):
+        start = (int(time.time()) // 300 + 2) * 300  # market yang belum berakhir
+        market = make_market(
+            slug=f"btc-updown-5m-{start}", start_ts=start, end_ts=start + 300
+        )
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()  # entry di market tsb
+        self.assertIsNotNone(self.engine.position_for(market.slug))
+
+        calls = []
+        bot.market_fn = lambda slug: calls.append(slug) or market
+        bot.settle_due()
+        self.assertEqual(calls, [])
+
     def test_entry_then_settle(self):
         market = make_market()
         bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
@@ -338,6 +352,14 @@ class TestBotFlow(unittest.TestCase):
         bot.tick()
 
         self.assertIn(market.slug, bot._redeem_queue)
+
+    def test_idle_wakes_on_event(self):
+        bot = self.make_bot(make_market(), {"Up": 0.5, "Down": 0.5})
+        bot._event_driven = True
+        bot._wake.set()
+        started = time.monotonic()
+        bot._idle(5)
+        self.assertLess(time.monotonic() - started, 1.0)
 
     def test_idle_survives_command_error(self):
         class BoomTelegram(QuietTelegram):
