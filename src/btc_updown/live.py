@@ -50,6 +50,12 @@ class LiveNoFill(LiveError):
     kind = "no_fill"
 
 
+class LiveWaiting(LiveNoFill):
+    """Likuiditas belum cukup; order sengaja tidak dikirim."""
+
+    kind = "waiting"
+
+
 @dataclass
 class LiveLimits:
     max_stake: float = 5.0
@@ -252,26 +258,31 @@ class LiveBroker:
             raise LiveError(f"token sisi {side} tidak tersedia")
         return token
 
-    def market_price(self, token_id: str) -> tuple[float | None, float]:
-        """(ask terbaik, tick size) langsung dari order book SDK.
+    def market_snapshot(
+        self, token_id: str, max_price: float | None = None
+    ) -> tuple[float | None, float, float]:
+        """(ask terbaik, tick size, depth shares di harga ≤ max_price) dari SDK.
 
         Sumber otoritatif: dipakai exchange untuk memvalidasi order, jadi tick
         tidak bergantung pada metadata Gamma yang bisa telat.
         """
         book = self.client.get_order_book(asset_id=token_id)
-        prices = []
+        levels = []
         for level in getattr(book, "asks", None) or []:
             try:
                 price, size = float(level.price), float(level.size)
             except (TypeError, ValueError):
                 continue
             if size > 0 and 0 < price < 1:
-                prices.append(price)
+                levels.append((price, size))
         tick = float(getattr(book, "tick_size", 0.01) or 0.01)
-        return (min(prices) if prices else None), tick
+        ask = min((p for p, _s in levels), default=None)
+        bound = max_price if max_price is not None else (ask if ask is not None else 1.0)
+        depth = sum(size for price, size in levels if price <= bound + 1e-9)
+        return ask, tick, depth
 
     def best_ask(self, token_id: str) -> float | None:
-        ask, tick = self.market_price(token_id)
+        ask, tick, _depth = self.market_snapshot(token_id)
         return floor_to_tick(ask, tick) if ask is not None else None
 
     # -- order -------------------------------------------------------------
@@ -581,14 +592,24 @@ class LiveEngine(PaperEngine):
         # Token sudah dipilih Bot dari market yang sama; hindari request Gamma
         # dan baca order book tambahan tepat sebelum order.
         token = kwargs.get("token") or self.broker.token_for(market_slug, side)
+        max_price = kwargs.get("max_price")
         try:
-            book_ask, tick = self.broker.market_price(token)
+            book_ask, tick, depth = self.broker.market_snapshot(token, max_price)
         except Exception:  # noqa: BLE001 - pakai data strategi kalau book gagal
-            book_ask, tick = None, kwargs.get("tick")
+            book_ask, tick, depth = None, kwargs.get("tick"), None
         ask = book_ask or odds
+        cap = min(float(max_price if max_price is not None else ask), 0.99)
 
         # 1) catat niat dulu, 2) kirim order, 3) verifikasi fill, 4) buka posisi.
         pid = self._insert_intent(market_slug, side, ask, stake, candle_ts, btc_price, bb)
+        # Jangan kirim order kalau depth di harga ≤ cap tidak cukup untuk stake
+        # penuh: fill sebagian sekecil apa pun akan mengunci market ini.
+        required = stake / cap if cap > 0 else stake
+        if depth is not None and depth + 1e-9 < required:
+            self._set_status(pid, "FAILED")
+            raise LiveWaiting(
+                f"menunggu likuiditas: {depth:.2f} < {required:.2f} shares @ ≤ {cap:.2f}"
+            )
         # Pakai batas harga strategi sebagai max_price order (bukan ask yang
         # diamati): aturan strategi sudah lolos, jadi entry boleh terisi selama
         # masih ada ask di bawah batasnya. Harga final tetap dari fill aktual.

@@ -199,6 +199,15 @@ class TestClobMessages(unittest.TestCase):
         )
         self.assertEqual(asks["A"], {})  # book lebih lama diabaikan
 
+    def test_depth_up_to(self):
+        from btc_updown.feeds.polymarket import ClobBookStream
+
+        stream = ClobBookStream()
+        stream._asks = {"A": {0.5: 10.0, 0.6: 5.0, 0.7: 1.0}}
+        self.assertEqual(stream.depth_up_to("A", 0.6), 15.0)
+        self.assertEqual(stream.depth_up_to("A", 0.5), 10.0)
+        self.assertIsNone(stream.depth_up_to("B", 0.6))
+
     def test_ignores_unrelated(self):
         asks = {}
         apply_clob_message(asks, {"event_type": "last_trade_price", "asset_id": "A"})

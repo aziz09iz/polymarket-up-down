@@ -11,6 +11,7 @@ from btc_updown.live import (
     LiveError,
     LiveLimits,
     LiveNoFill,
+    LiveWaiting,
     ceil_to_tick,
     fit_order_amounts,
     floor_to_tick,
@@ -233,6 +234,14 @@ class TestLiveBroker(unittest.TestCase):
         self.assertEqual(cancelled, ["orphan"])
         self.assertEqual(self.client.cancelled, ["orphan"])
 
+    def test_market_snapshot_reports_depth(self):
+        ask, tick, depth = self.broker.market_snapshot("11", 0.6)
+        self.assertAlmostEqual(ask, 0.55)
+        self.assertAlmostEqual(tick, 0.01)
+        self.assertAlmostEqual(depth, 100.0)
+        _ask, _tick, no_depth = self.broker.market_snapshot("11", 0.5)
+        self.assertAlmostEqual(no_depth, 0.0)
+
     def test_token_for(self):
         self.assertEqual(self.broker.token_for("m1", "Up"), "11")
         self.assertEqual(self.broker.token_for("m1", "Down"), "22")
@@ -393,6 +402,19 @@ class TestLiveEngine(unittest.TestCase):
         market.resolved_outcome = "Down"
         self.assertIsNone(engine.redeem(market))
         self.assertEqual(client.redeemed, [])
+
+    def test_waits_without_ordering_when_depth_too_small(self):
+        class Thin(FakeClient):
+            def get_order_book(self, asset_id):
+                level = SimpleNamespace(price="0.55", size="0.5")
+                return SimpleNamespace(asks=[level], tick_size="0.01")
+
+        client = Thin()
+        _c, engine = self.make(client=client)
+        with self.assertRaises(LiveWaiting):
+            engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.6)
+        self.assertEqual(client.orders, [])  # tidak ada order terkirim
+        self.assertEqual(engine.position_for("m1")["status"], "FAILED")
 
     def test_failed_order_can_retry_same_market(self):
         client = FakeClient(response=rejected())

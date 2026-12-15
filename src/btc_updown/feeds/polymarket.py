@@ -380,6 +380,14 @@ class ClobBookStream:
         with self._lock:
             return self._ticks.get(str(token_id))
 
+    def depth_up_to(self, token_id: str, price: float) -> float | None:
+        """Total size ask di harga ≤ price (None kalau book belum ada)."""
+        with self._lock:
+            book = self._asks.get(str(token_id))
+            if book is None:
+                return None
+            return sum(size for p, size in book.items() if size > 0 and p <= price + 1e-9)
+
     def stop(self) -> None:
         self._stop.set()
         with self._conn_lock:
@@ -421,6 +429,12 @@ class ClobOdds:
         if self.stream is None or not token_id:
             return None
         return self.stream.tick_size(token_id)
+
+    def depth_for(self, token_id: str | None, price: float) -> float | None:
+        """Depth ask di harga ≤ price dari book WS (None kalau tidak ada)."""
+        if self.stream is None or not token_id:
+            return None
+        return self.stream.depth_up_to(token_id, price)
 
     def stop(self) -> None:
         if self.stream is not None:

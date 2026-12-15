@@ -417,7 +417,16 @@ class Bot:
                 tick=tick,
             )
         except ValueError as exc:
-            if getattr(exc, "kind", None) == "no_fill":
+            kind = getattr(exc, "kind", None)
+            if kind == "waiting":
+                # Sekali per market, jangan spam tiap tick.
+                key = (market.slug, "waiting")
+                if key not in self._alerted:
+                    self._alerted.add(key)
+                    self.notify(
+                        f"⏳ Menunggu likuiditas ({esc(runtime.spec.name)}): {esc(exc)}", "skip"
+                    )
+            elif kind == "no_fill":
                 # Likuiditas bergeser/habis: bukan error, coba lagi tick berikutnya.
                 self.notify(f"⏭️ Entry tidak terisi ({esc(runtime.spec.name)}): {esc(exc)}", "skip")
             else:
@@ -684,10 +693,19 @@ class Bot:
             lines.append(f"Harga/BB: error ({esc(str(exc)[:120])})")
         lines.append("")
         lines.append("💰 <b>Odds</b>")
+        spec = next((s for s in self.cfg.strategy_specs if s.enabled), None)
+        if spec is None and self.runtimes:
+            spec = self.runtimes[0].spec
+        depth_fn = getattr(self.odds, "depth_for", None)
         for side in (UP, DOWN):
             ask, src = self.odds.entry_ask(market, side)
             value = "-" if ask is None else f"{ask:.2f}"
-            lines.append(f"{side}: <b>{value}</b> · {esc(src)}")
+            line = f"{side}: <b>{value}</b> · {esc(src)}"
+            if spec is not None and depth_fn is not None:
+                depth = depth_fn(market.token_for(side), spec.max_price)
+                if depth is not None:
+                    line += f" · depth ≤{spec.max_price:.2f}: {depth:.1f} shares"
+            lines.append(line)
         return "\n".join(lines)
 
     def is_live(self) -> bool:
