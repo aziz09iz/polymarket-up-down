@@ -32,6 +32,7 @@ class StrategySpec:
     high: float = 70.0  # RSI overbought
     rsi_period: int = 14
     enabled: bool = True
+    paper_only: bool = False  # true = tidak pernah dipakai akun live
 
 
 MODES = (

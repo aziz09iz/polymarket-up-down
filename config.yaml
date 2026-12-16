@@ -31,6 +31,14 @@ strategies:
     high: 70
     rsi_period: 5
     enabled: true
+  # Kandidat terbaik dari walk-forward OOS - paper saja, tidak pernah live.
+  - name: ROC5 60c
+    mode: roc-mom
+    period: 5
+    mult: 2.0
+    max_price: 0.60
+    paper_only: true
+    enabled: true
 
 trading:
   entry_cutoff_seconds: 30

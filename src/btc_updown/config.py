@@ -128,6 +128,7 @@ def parse_strategy_dict(item: dict) -> StrategySpec:
         high=_float(item.get("high"), 70.0),
         rsi_period=_int(item.get("rsi_period"), 14),
         enabled=_as_bool(item.get("enabled"), True),
+        paper_only=_as_bool(item.get("paper_only"), False),
     )
 
 

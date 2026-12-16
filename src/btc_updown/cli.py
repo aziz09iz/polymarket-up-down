@@ -127,6 +127,15 @@ def run_mock(cfg) -> None:
         )
 
 
+def select_specs(cfg, live: bool = False):
+    """Strategi yang dijalankan. Akun live melewati strategi paper_only."""
+    return [
+        spec
+        for spec in cfg.strategy_specs
+        if spec.enabled and not (live and spec.paper_only)
+    ]
+
+
 def run_live(cfg, tg, args) -> int:
     """Preflight / eksekusi live dengan guardrail."""
     if not cfg.live_enabled:
@@ -193,9 +202,9 @@ def run_live(cfg, tg, args) -> int:
         )
         return 1
 
-    specs = [spec for spec in cfg.strategy_specs if spec.enabled]
+    specs = select_specs(cfg, live=True)
     if not specs:
-        print("⛔ tidak ada strategi enabled di config.yaml.")
+        print("⛔ tidak ada strategi enabled (non paper_only) di config.yaml.")
         return 1
 
     start_balance = broker.collateral_balance()

@@ -120,6 +120,19 @@ class TestConfigYaml(unittest.TestCase):
         self.assertEqual(cfg.stake, 10.0)
         self.assertIsInstance(cfg, Config)
 
+    def test_paper_only_strategy_is_never_live(self):
+        from btc_updown.cli import select_specs
+
+        path = Path(self.tmp.name) / "paperonly.yaml"
+        path.write_text(
+            "strategies:\n"
+            "  - name: A\n    enabled: true\n"
+            "  - name: B\n    paper_only: true\n    enabled: true\n"
+        )
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        self.assertEqual([s.name for s in select_specs(cfg, live=True)], ["A"])
+        self.assertEqual([s.name for s in select_specs(cfg, live=False)], ["A", "B"])
+
     def test_update_env_value_updates_and_appends(self):
         from btc_updown.config import update_env_value
 
