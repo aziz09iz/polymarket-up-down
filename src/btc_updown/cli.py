@@ -3,7 +3,7 @@
 import argparse
 import time
 
-from .bot import Bot, StrategyRuntime, money
+from .bot import Bot, StrategyRuntime, money, sdk_book_reader
 from .config import DEFAULT_ENV_FILE, load_config, update_env_value
 from .engine import PaperEngine
 from .feeds.price import Candle
@@ -292,7 +292,10 @@ def main(argv: list[str] | None = None) -> int:
         print("Pesan test terkirim." if ok else "Telegram tidak dikonfigurasi atau gagal.")
         return 0 if ok else 1
 
-    bot = Bot(cfg, tg=tg, verbose=args.verbose, settings_path=args.config)
+    bot = Bot(
+        cfg, tg=tg, verbose=args.verbose, settings_path=args.config,
+        book_fn=sdk_book_reader(),
+    )
     bot.log(
         f"mulai · paper only · {len(bot.runtimes)} akun · stake {money(cfg.stake)} · "
         f"strategi: {', '.join(f'{r.spec.name} ({r.spec.max_price:.2f})' for r in bot.runtimes)} · "

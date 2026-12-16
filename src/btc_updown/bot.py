@@ -30,6 +30,23 @@ def money(value: float) -> str:
     return f"${value:,.2f}"
 
 
+def sdk_book_reader():
+    """Reader order book publik lewat SDK (lazy, tanpa credential wallet).
+
+    Dipakai paper agar harga/depth final sama otoritatifnya dengan live.
+    """
+    state: dict = {}
+
+    def read(token_id: str):
+        if "client" not in state:
+            from polymarket import PublicClient
+
+            state["client"] = PublicClient()
+        return state["client"].get_order_book(asset_id=token_id)
+
+    return read
+
+
 def side_label(side: str) -> str:
     return "UP ⬆️" if side == UP else "DOWN ⬇️"
 
@@ -134,6 +151,7 @@ class Bot:
         clock=time.time,
         verbose: bool = False,
         settings_path: str = "config.yaml",
+        book_fn=None,
     ):
         self.cfg = cfg
         self.settings_path = settings_path
@@ -151,6 +169,7 @@ class Bot:
         self.odds = odds or ClobOdds(client, prefer_ws=cfg.prefer_websocket)
         self.clock = clock
         self.verbose = verbose
+        self.book_fn = book_fn  # opsional: reader book SDK untuk entry paper
 
         self.running = True
         self.paused = False
@@ -395,8 +414,26 @@ class Bot:
                 _backoff()
 
     # -- entry -------------------------------------------------------------
+    @staticmethod
+    def book_summary(book, max_price: float | None) -> tuple[float | None, float, float]:
+        """(ask terbaik, tick, depth shares ≤ max_price) dari book SDK."""
+        levels = []
+        for level in getattr(book, "asks", None) or []:
+            try:
+                price, size = float(level.price), float(level.size)
+            except (TypeError, ValueError):
+                continue
+            if size > 0 and 0 < price < 1:
+                levels.append((price, size))
+        ask = min((p for p, _s in levels), default=None)
+        bound = max_price if max_price is not None else (ask if ask is not None else 1.0)
+        depth = sum(size for price, size in levels if price <= bound + 1e-9)
+        tick = float(getattr(book, "tick_size", 0.01) or 0.01)
+        return ask, tick, depth
+
     def enter(self, runtime: StrategyRuntime, market: Market, candle: Candle, decision) -> None:
         token = market.token_for(decision.side)
+        stake = runtime.engine.entry_stake(self.cfg.stake)
         if not getattr(runtime.engine, "live", False):
             # Paper jangan "terisi instan": beri jeda seperti taker, lalu baca
             # ulang book. Kalau ask hilang/naik di luar aturan, batal.
@@ -411,21 +448,40 @@ class Bot:
                     )
                     return
                 decision = replace(decision, ask=fresh)
-            depth_fn = getattr(self.odds, "depth_for", None)
-            if depth_fn is not None:
-                depth = depth_fn(token, runtime.spec.max_price)
-                need = (
-                    self.cfg.stake / runtime.spec.max_price
-                    if runtime.spec.max_price
-                    else self.cfg.stake
-                )
-                if depth is not None and depth + 1e-9 < need:
-                    self.log(
-                        f"[{runtime.spec.name}] entry batal: depth {depth:.2f} < {need:.2f}"
-                    )
-                    return
 
-        stake = runtime.engine.entry_stake(self.cfg.stake)
+            need = stake / runtime.spec.max_price if runtime.spec.max_price else stake
+            if self.book_fn is not None:
+                # Sumber otoritatif (sama dengan live): jangan percaya book WS.
+                try:
+                    book = self.book_fn(token)
+                except Exception as exc:  # noqa: BLE001 - fallback ke WS
+                    book = None
+                    self.log("book SDK gagal:", exc)
+                if book is not None:
+                    sdk_ask, _tick, sdk_depth = self.book_summary(book, runtime.spec.max_price)
+                    if sdk_ask is None or sdk_ask > runtime.spec.max_price:
+                        self.log(
+                            f"[{runtime.spec.name}] entry batal: ask SDK {sdk_ask} "
+                            f"> {runtime.spec.max_price:.2f}"
+                        )
+                        return
+                    if sdk_depth + 1e-9 < need:
+                        self.log(
+                            f"[{runtime.spec.name}] entry batal: depth SDK "
+                            f"{sdk_depth:.2f} < {need:.2f}"
+                        )
+                        return
+                    decision = replace(decision, ask=sdk_ask)
+            else:
+                depth_fn = getattr(self.odds, "depth_for", None)
+                if depth_fn is not None:
+                    depth = depth_fn(token, runtime.spec.max_price)
+                    if depth is not None and depth + 1e-9 < need:
+                        self.log(
+                            f"[{runtime.spec.name}] entry batal: depth {depth:.2f} < {need:.2f}"
+                        )
+                        return
+
         tick = market.tick_size
         if tick is None and hasattr(self.odds, "tick_for"):
             tick = self.odds.tick_for(token)

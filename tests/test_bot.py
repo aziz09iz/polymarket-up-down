@@ -2,6 +2,7 @@
 
 import time
 import unittest
+from types import SimpleNamespace
 
 from btc_updown.bot import Bot, StrategyRuntime
 from btc_updown.cli import MockFeed, MockOdds
@@ -463,6 +464,46 @@ class TestBotFlow(unittest.TestCase):
         bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45}, runtime=runtime)
         bot.tick()
         self.assertFalse(any("Rekonsiliasi" in m for m in self.tg.messages))
+
+    def _book_bot(self, book):
+        market = make_market()
+        runtime = make_runtime()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=QuietTelegram(),
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+            book_fn=lambda token: book,
+        )
+        return bot, runtime, market
+
+    def test_paper_entry_cancelled_when_sdk_ask_above_cap(self):
+        book = SimpleNamespace(
+            asks=[SimpleNamespace(price="0.62", size="100")], tick_size="0.01"
+        )
+        bot, runtime, market = self._book_bot(book)
+        bot.tick()
+        self.assertIsNone(runtime.engine.position_for(market.slug))
+
+    def test_paper_entry_cancelled_when_sdk_depth_low(self):
+        book = SimpleNamespace(
+            asks=[SimpleNamespace(price="0.55", size="0.5")], tick_size="0.01"
+        )
+        bot, runtime, market = self._book_bot(book)
+        bot.tick()
+        self.assertIsNone(runtime.engine.position_for(market.slug))
+
+    def test_paper_entry_uses_sdk_ask(self):
+        book = SimpleNamespace(
+            asks=[SimpleNamespace(price="0.58", size="100")], tick_size="0.01"
+        )
+        bot, runtime, market = self._book_bot(book)
+        bot.tick()
+        pos = runtime.engine.position_for(market.slug)
+        self.assertIsNotNone(pos)
+        self.assertAlmostEqual(pos["odds"], 0.58)
 
     def test_paper_latency_cancels_when_ask_moves(self):
         from unittest import mock
