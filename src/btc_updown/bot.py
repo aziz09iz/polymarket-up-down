@@ -37,6 +37,13 @@ def money(value: float) -> str:
     return f"${value:,.2f}"
 
 
+def fmt_odds(value: float | None) -> str:
+    """Tampilkan odds tanpa membulatkan 0.001 menjadi 0.00."""
+    if value is None:
+        return "-"
+    return f"{value:.2f}" if value >= 0.1 else f"{value:.3f}"
+
+
 def sdk_book_reader():
     """Reader order book publik lewat SDK (lazy, tanpa credential wallet).
 
@@ -551,7 +558,7 @@ class Bot:
             f"{close_line}\n"
             f"{bb_line}\n"
             f"📝 {esc(decision.reason)}\n"
-            f"💰 Odds {decision.ask:.2f} · stake {money(stake)} · "
+            f"💰 Odds {fmt_odds(decision.ask)} · stake {money(stake)} · "
             f"shares {stake / decision.ask:.2f}\n"
             f"\n"
             f"📊 Saldo {money(stats['balance'])} · Equity {money(stats['equity'])}",
@@ -633,7 +640,7 @@ class Bot:
         if key in self._signals_seen:
             return
         self._signals_seen.add(key)
-        odds = f"{decision.ask:.2f}" if decision.ask is not None else "-"
+        odds = fmt_odds(decision.ask)
         self._send_alert(
             f"📡 <b>SIGNAL {side_label(decision.side)}</b>\n"
             f"🧠 {esc(runtime.spec.name)}\n"
@@ -655,7 +662,7 @@ class Bot:
             self._alerted.add(key)
             if mode == "each":
                 for name, reason, ask in items:
-                    detail = f" · odds {ask:.2f}" if ask is not None else ""
+                    detail = f" · odds {fmt_odds(ask)}" if ask is not None else ""
                     self.notify(
                         f"⏭️ <b>SKIP {side_label(side)}</b>\n"
                         f"🧠 {esc(name)}\n"
@@ -668,7 +675,7 @@ class Bot:
             names = ", ".join(n for n, _r, _a in items)
             odds = next((a for _n, _r, a in items if a is not None), None)
             reasons = "; ".join(sorted({r for _n, r, _a in items}))
-            detail = f" · odds {odds:.2f}" if odds is not None else ""
+            detail = f" · odds {fmt_odds(odds)}" if odds is not None else ""
             self.notify(
                 f"⏭️ <b>SKIP {side_label(side)}</b> · {len(items)} strategi\n"
                 f"🏦 <code>{esc(slug)}</code>\n"
@@ -804,7 +811,7 @@ class Bot:
         depth_fn = getattr(self.odds, "depth_for", None)
         for side in (UP, DOWN):
             ask, src = self.odds.entry_ask(market, side)
-            value = "-" if ask is None else f"{ask:.2f}"
+            value = fmt_odds(ask)
             line = f"{side}: <b>{value}</b> · {esc(src)}"
             if spec is not None and depth_fn is not None:
                 depth = depth_fn(market.token_for(side), spec.max_price)
@@ -950,7 +957,7 @@ class Bot:
                 label = "➖ tidak ada sinyal"
             else:
                 icon = "🎯" if decision.action == "enter" else "⏭️"
-                odds = f" · odds {decision.ask:.2f}" if decision.ask is not None else ""
+                odds = f" · odds {fmt_odds(decision.ask)}" if decision.ask is not None else ""
                 label = f"{icon} {side_label(decision.side)}{odds}"
             lines.append(f"<b>{esc(spec.name)}</b>: {label}")
         return "\n".join(lines)
