@@ -23,7 +23,14 @@ from .feeds.price import PriceFeed
 from .indicators import bollinger
 from .models import DOWN, UP, Candle, Market
 from .notify.telegram import Telegram, esc
-from .strategy import ALWAYS_MODES, COMBINED_MODES, RSI_MODES, StrategySpec, evaluate
+from .strategy import (
+    ALWAYS_MODES,
+    COMBINED_MODES,
+    RSI_MODES,
+    STOCH_MODES,
+    StrategySpec,
+    evaluate,
+)
 
 
 def money(value: float) -> str:
@@ -64,6 +71,15 @@ def spec_label(spec: StrategySpec) -> str:
     if spec.mode in RSI_MODES:
         tag = "momentum" if spec.mode == "rsi-momentum" else "reversal"
         return f"RSI{spec.rsi_period} {tag} {limit}"
+    if spec.mode in STOCH_MODES:
+        tag = "momentum" if spec.mode == "stoch-momentum" else "reversal"
+        return f"Stoch{spec.period} {tag} {limit}"
+    if spec.mode == "macd-cross":
+        return f"MACD cross {limit}"
+    if spec.mode == "williams-rev":
+        return f"Williams %R rev {limit}"
+    if spec.mode == "cci-rev":
+        return f"CCI rev {limit}"
     if spec.mode in COMBINED_MODES:
         tag = {
             "bb-rsi-confirm": "BB+RSI confirm",
@@ -564,6 +580,8 @@ class Bot:
 
         candles = self.feed.closed_candles(self.cfg.candle_limit)
         closes = [c.close for c in candles]
+        highs = [c.high for c in candles]
+        lows = [c.low for c in candles]
         ask_cache: dict[str, tuple[float | None, str]] = {}
 
         def ask_for(side: str):
@@ -589,6 +607,7 @@ class Bot:
                 closes, ask_for, runtime.spec.max_price,
                 runtime.spec.period, runtime.spec.mult, runtime.spec.mode,
                 runtime.spec.low, runtime.spec.high, runtime.spec.rsi_period,
+                highs, lows,
             )
             if self.verbose:
                 self.log(

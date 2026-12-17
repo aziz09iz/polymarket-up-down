@@ -2,7 +2,17 @@
 
 import unittest
 
-from btc_updown.indicators import bollinger, ema, roc, rsi, sma
+from btc_updown.indicators import (
+    bollinger,
+    cci,
+    ema,
+    macd,
+    roc,
+    rsi,
+    sma,
+    stochastic,
+    williams_r,
+)
 
 
 class TestIndicators(unittest.TestCase):
@@ -61,6 +71,34 @@ class TestIndicators(unittest.TestCase):
         self.assertAlmostEqual(roc([100.0, 110.0], 1), 0.1)
         self.assertIsNone(roc([100.0], 1))
         self.assertIsNone(roc([0.0, 110.0], 1))
+
+
+class TestNewIndicators(unittest.TestCase):
+    def test_stochastic_bounds(self):
+        highs = [10, 11, 12, 13, 14]
+        lows = [8, 9, 10, 11, 12]
+        closes = [9, 10, 11, 12, 13]
+        k, d = stochastic(highs, lows, closes, 3, 1)
+        self.assertTrue(0 <= k <= 100)
+        self.assertTrue(0 <= d <= 100)
+        self.assertIsNone(stochastic([1], [1], [1], 14))
+
+    def test_williams_r_extremes(self):
+        self.assertAlmostEqual(williams_r([10] * 5, [5] * 5, [10] * 5, 5), 0.0)
+        self.assertAlmostEqual(williams_r([10] * 5, [5] * 5, [5] * 5, 5), -100.0)
+
+    def test_cci_extreme_low_is_very_negative(self):
+        highs = [100.0] * 20 + [50.0]
+        lows = [100.0] * 20 + [50.0]
+        closes = [100.0] * 20 + [50.0]
+        self.assertLess(cci(highs, lows, closes, 20), -100)
+
+    def test_macd_rising_is_positive(self):
+        # Akselerasi (i^2) supaya MACD di atas signal line-nya.
+        line, _signal, hist = macd([float(i * i) for i in range(80)], 12, 26, 9)
+        self.assertGreater(line, 0)
+        self.assertGreater(hist, 0)
+        self.assertIsNone(macd([1, 2, 3]))
 
 
 if __name__ == "__main__":

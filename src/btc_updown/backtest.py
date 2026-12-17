@@ -24,7 +24,7 @@ from statistics import NormalDist, pstdev
 
 from .feeds.http import HttpError, get_json
 from .feeds.polymarket import PolymarketClient, aligned_start
-from .indicators import bollinger, ema, roc, rsi
+from .indicators import bollinger, cci, ema, macd, roc, rsi, stochastic, williams_r
 from .models import DOWN, UP, Candle
 
 BINANCE_KLINES = "https://api.binance.com/api/v3/klines"
@@ -144,6 +144,7 @@ BASELINE_VARIANT = Variant("Baseline always UP", 20, 2.0, "always-up", 1.01)
 
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
+STOCH_MODES = {"stoch-momentum", "stoch-reversal"}
 COMBINED_MODES = {"bb-rsi-confirm", "bb-rsi-fade", "bb-rsi-early", "rsi-band-rev"}
 TREND_MODES = {"ema-cross", "roc-mom"}
 
@@ -181,6 +182,23 @@ def extra_variants() -> list[Variant]:
     for period in (5, 10, 20):
         for mp in (0.60, 1.01):
             out.append(Variant(f"ROC{period} {'60c' if mp < 1 else 'nolim'}", period, 2.0, "roc-mom", mp))
+    return out
+
+
+def indicator_variants() -> list[Variant]:
+    """Scan indikator baru: Stochastic, MACD, Williams %R, CCI."""
+    out = []
+    for period in (7, 14, 21):
+        for mp in (0.60, 1.01):
+            tag = "60c" if mp < 1 else "nolim"
+            out.append(Variant(f"Stoch{period} mom {tag}", period, 2.0, "stoch-momentum", mp, 20, 80))
+            out.append(Variant(f"Stoch{period} rev {tag}", period, 2.0, "stoch-reversal", mp, 20, 80))
+            out.append(Variant(f"Williams{period} rev {tag}", period, 2.0, "williams-rev", mp, 20, 80))
+            out.append(Variant(f"CCI{period} rev {tag}", period, 2.0, "cci-rev", mp))
+    for period in (10, 20, 40):
+        for mp in (0.60, 1.01):
+            tag = "60c" if mp < 1 else "nolim"
+            out.append(Variant(f"MACD{period} cross {tag}", period, 2.0, "macd-cross", mp))
     return out
 
 
@@ -248,6 +266,8 @@ def iter_candidates(
     berguna untuk walk-forward.
     """
     closes = [c.close for c in candles]
+    highs = [c.high for c in candles]
+    lows = [c.low for c in candles]
     first_ts = candles[0].ts if candles else 0
     seen: set[str] = set()
     for i, candle in enumerate(candles):
@@ -288,6 +308,56 @@ def iter_candidates(
             else:
                 continue
             side = raw if variant.mode == "rsi-reversal" else (DOWN if raw == UP else UP)
+            yield slug, candle, side, None
+            continue
+
+        if variant.mode in STOCH_MODES:
+            value = stochastic(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if value is None:
+                continue
+            k, _d = value
+            if k <= variant.low:
+                side = DOWN if variant.mode == "stoch-momentum" else UP
+            elif k >= variant.high:
+                side = UP if variant.mode == "stoch-momentum" else DOWN
+            else:
+                continue
+            yield slug, candle, side, None
+            continue
+
+        if variant.mode == "macd-cross":
+            value = macd(
+                closes[: i + 1], max(2, variant.period // 2), variant.period,
+                max(2, variant.period // 4),
+            )
+            if value is None:
+                continue
+            yield slug, candle, UP if value[2] > 0 else DOWN, None
+            continue
+
+        if variant.mode == "williams-rev":
+            value = williams_r(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if value is None:
+                continue
+            if value <= -(100 - variant.low):
+                side = UP
+            elif value >= -variant.high:
+                side = DOWN
+            else:
+                continue
+            yield slug, candle, side, None
+            continue
+
+        if variant.mode == "cci-rev":
+            value = cci(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if value is None:
+                continue
+            if value <= -100:
+                side = UP
+            elif value >= 100:
+                side = DOWN
+            else:
+                continue
             yield slug, candle, side, None
             continue
 
@@ -774,8 +844,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--sleep", type=float, default=0.15, help="jeda antar request ke CLOB/Gamma")
     parser.add_argument("--max-markets", type=int, default=0, help="batasi jumlah market (0 = semua)")
-    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "edge", "all"], default="default",
-                        help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), edge (z-score), all")
+    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "edge", "all"], default="default",
+                        help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), indicator (Stoch/MACD/Williams/CCI), edge (z-score), all")
     parser.add_argument("--csv", default="", help="simpan daftar trade ke CSV")
     parser.add_argument("--cache", default="", help="file cache data market (JSON) agar iterasi cepat")
     parser.add_argument("--walk-forward", action="store_true",
@@ -792,9 +862,10 @@ def main(argv: list[str] | None = None) -> int:
         "rsi-bb": rsi_bb_variants(),
         "extra": extra_variants(),
         "research": research_variants(),
+        "indicator": indicator_variants(),
         "edge": edge_variants(),
         "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + edge_variants(),
+        + research_variants() + indicator_variants() + edge_variants(),
     }[args.preset]
     variants = list(variants)
     if not args.no_baseline and not any(v.mode == "always-up" for v in variants):

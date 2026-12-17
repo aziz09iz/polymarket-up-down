@@ -203,5 +203,42 @@ class TestTrendModes(unittest.TestCase):
         self.assertEqual(d.side, DOWN)
 
 
+class TestNewIndicatorModes(unittest.TestCase):
+    def test_stoch_reversal_oversold_enters_up(self):
+        d = evaluate(
+            [9.0] * 20, odds({"Up": 0.4, "Down": 0.6}), 0.60, 14, 2.0,
+            "stoch-reversal", 20, 80, 14, [10.0] * 20, [9.0] * 20,
+        )
+        self.assertEqual((d.action, d.side), ("enter", UP))
+
+    def test_stoch_momentum_oversold_enters_down(self):
+        d = evaluate(
+            [9.0] * 20, odds({"Up": 0.4, "Down": 0.6}), 0.60, 14, 2.0,
+            "stoch-momentum", 20, 80, 14, [10.0] * 20, [9.0] * 20,
+        )
+        self.assertEqual((d.action, d.side), ("enter", DOWN))
+
+    def test_macd_cross_rising_enters_up(self):
+        d = evaluate(
+            [float(i * i) for i in range(80)], odds({"Up": 0.4, "Down": 0.6}),
+            0.60, 20, 2.0, "macd-cross",
+        )
+        self.assertEqual((d.action, d.side), ("enter", UP))
+
+    def test_williams_reversal_at_low_enters_up(self):
+        d = evaluate(
+            [5.0] * 20, odds({"Up": 0.4, "Down": 0.6}), 0.60, 14, 2.0,
+            "williams-rev", 20, 80, 14, [10.0] * 20, [5.0] * 20,
+        )
+        self.assertEqual((d.action, d.side), ("enter", UP))
+
+    def test_cci_reversal_extreme_low_enters_up(self):
+        d = evaluate(
+            [100.0] * 20 + [50.0], odds({"Up": 0.4, "Down": 0.6}), 0.60, 20, 2.0,
+            "cci-rev", 30, 70, 14, [100.0] * 20 + [50.0], [100.0] * 20 + [50.0],
+        )
+        self.assertEqual((d.action, d.side), ("enter", UP))
+
+
 if __name__ == "__main__":
     unittest.main()

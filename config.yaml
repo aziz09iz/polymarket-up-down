@@ -31,12 +31,21 @@ strategies:
     high: 70
     rsi_period: 5
     enabled: true
-  # Kandidat terbaik dari walk-forward OOS - paper saja, tidak pernah live.
-  - name: ROC5 60c
-    mode: roc-mom
-    period: 5
+  # Kandidat dari walk-forward OOS indikator baru - paper saja.
+  - name: MACD20 cross 60c
+    mode: macd-cross
+    period: 20
     mult: 2.0
     max_price: 0.60
+    paper_only: true
+    enabled: true
+  - name: Stoch21 rev 60c
+    mode: stoch-reversal
+    period: 21
+    mult: 2.0
+    max_price: 0.60
+    low: 20
+    high: 80
     paper_only: true
     enabled: true
 

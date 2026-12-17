@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from typing import Callable
 
-from .indicators import bollinger, ema, roc, rsi
+from .indicators import bollinger, cci, ema, macd, roc, rsi, stochastic, williams_r
 from .models import DOWN, UP
 
 
@@ -40,9 +40,11 @@ MODES = (
     "rsi-reversal", "rsi-momentum",
     "bb-rsi-confirm", "bb-rsi-fade", "bb-rsi-early", "rsi-band-rev",
     "ema-cross", "roc-mom",
+    "stoch-momentum", "stoch-reversal", "macd-cross", "williams-rev", "cci-rev",
 )
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
+STOCH_MODES = {"stoch-momentum", "stoch-reversal"}
 COMBINED_MODES = {"bb-rsi-confirm", "bb-rsi-fade", "bb-rsi-early", "rsi-band-rev"}
 TREND_MODES = {"ema-cross", "roc-mom"}
 
@@ -108,6 +110,8 @@ def evaluate(
     low: float = 30.0,
     high: float = 70.0,
     rsi_period: int = 14,
+    highs=None,
+    lows=None,
 ) -> Decision:
     """Evaluasi candle 1m yang sudah closed.
 
@@ -124,6 +128,8 @@ def evaluate(
     closes = list(closes)
     if not closes:
         return Decision("none", reason="belum ada candle")
+    highs = list(highs) if highs is not None else closes
+    lows = list(lows) if lows is not None else closes
 
     close = closes[-1]
     bands = bollinger(closes, period, mult)
@@ -160,6 +166,55 @@ def evaluate(
         side = raw if mode == "rsi-reversal" else (DOWN if raw == UP else UP)
         decision = _apply_odds(side, ask_for, max_entry_price, base)
         return replace(decision, reason=f"RSI {value:.1f} · {decision.reason}")
+
+    if mode in STOCH_MODES:
+        value = stochastic(highs, lows, closes, period)
+        if value is None:
+            return Decision("none", reason=f"butuh {period + 2} candle, ada {len(closes)}")
+        k, _d = value
+        if k <= low:
+            side = DOWN if mode == "stoch-momentum" else UP
+        elif k >= high:
+            side = UP if mode == "stoch-momentum" else DOWN
+        else:
+            return Decision("none", close=close, reason=f"Stoch %K {k:.1f} netral")
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"Stoch %K {k:.1f} · {decision.reason}")
+
+    if mode == "macd-cross":
+        value = macd(closes, max(2, period // 2), period, max(2, period // 4))
+        if value is None:
+            return Decision("none", reason=f"butuh candle lebih banyak untuk MACD")
+        _line, _signal, hist = value
+        side = UP if hist > 0 else DOWN
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"MACD hist {hist:+.4f} · {decision.reason}")
+
+    if mode == "williams-rev":
+        value = williams_r(highs, lows, closes, period)
+        if value is None:
+            return Decision("none", reason=f"butuh {period} candle, ada {len(closes)}")
+        if value <= -(100 - low):
+            side = UP
+        elif value >= -high:
+            side = DOWN
+        else:
+            return Decision("none", close=close, reason=f"%R {value:.1f} netral")
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"%R {value:.1f} · {decision.reason}")
+
+    if mode == "cci-rev":
+        value = cci(highs, lows, closes, period)
+        if value is None:
+            return Decision("none", reason=f"butuh {period} candle, ada {len(closes)}")
+        if value <= -100:
+            side = UP
+        elif value >= 100:
+            side = DOWN
+        else:
+            return Decision("none", close=close, reason=f"CCI {value:.1f} netral")
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"CCI {value:.1f} · {decision.reason}")
 
     if mode in COMBINED_MODES:
         if bands is None:
