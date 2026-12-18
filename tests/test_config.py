@@ -115,6 +115,12 @@ class TestConfigYaml(unittest.TestCase):
         with self.assertRaises(ValueError):
             update_strategy_enabled(self.path, "tidak-ada", False)
 
+    def test_explicit_empty_strategies_stays_empty(self):
+        path = Path(self.tmp.name) / "empty.yaml"
+        path.write_text("strategies: []\n")
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        self.assertEqual(cfg.strategy_specs, ())
+
     def test_missing_file_uses_defaults(self):
         cfg = load_config(Path(self.tmp.name) / "none.yaml", Path(self.tmp.name) / "missing.env")
         self.assertEqual(cfg.stake, 10.0)

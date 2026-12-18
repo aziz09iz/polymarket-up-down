@@ -148,9 +148,10 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
     notif = data.get("notifications") or {}
     live = data.get("live") or {}
 
+    raw_specs = data.get("strategies")
     specs = [
         parse_strategy_dict(item)
-        for item in (data.get("strategies") or [])
+        for item in (raw_specs or [])
         if isinstance(item, dict)
     ]
 
@@ -163,7 +164,8 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         settle_fee_bps=_float(paper.get("settle_fee_bps"), 0.0),
         slippage_bps=_float(paper.get("slippage_bps"), 0.0),
         db_path=str(paper.get("db_path") or "data/paper.db"),
-        strategy_specs=tuple(specs) or DEFAULT_STRATEGIES,
+        # `strategies: []` eksplisit berarti kosong; key yang tidak ada = default.
+        strategy_specs=tuple(specs) if raw_specs is not None else DEFAULT_STRATEGIES,
         entry_cutoff_seconds=_int(trading.get("entry_cutoff_seconds"), 30),
         settle_fallback_seconds=_int(trading.get("settle_fallback_seconds"), 600),
         paper_fallback=_as_bool(trading.get("paper_fallback"), True),
