@@ -208,6 +208,43 @@ class TestClobMessages(unittest.TestCase):
         self.assertEqual(stream.depth_up_to("A", 0.5), 10.0)
         self.assertIsNone(stream.depth_up_to("B", 0.6))
 
+    def test_book_message_with_bids(self):
+        asks, bids = {}, {}
+        apply_clob_message(
+            asks,
+            {
+                "event_type": "book", "asset_id": "A",
+                "asks": [{"price": "0.61", "size": "5"}],
+                "bids": [{"price": "0.59", "size": "7"}],
+            },
+            bids=bids,
+        )
+        self.assertEqual(asks["A"], {0.61: 5.0})
+        self.assertEqual(bids["A"], {0.59: 7.0})
+
+    def test_price_change_updates_bids(self):
+        asks, bids = {"A": {0.61: 5.0}}, {"A": {0.59: 7.0}}
+        apply_clob_message(
+            asks,
+            {"event_type": "price_change", "price_changes": [
+                {"asset_id": "A", "price": "0.59", "side": "BUY", "size": "0"},
+                {"asset_id": "A", "price": "0.60", "side": "BUY", "size": "3"},
+            ]},
+            bids=bids,
+        )
+        self.assertEqual(bids["A"], {0.60: 3.0})
+        self.assertEqual(asks["A"], {0.61: 5.0})
+
+    def test_stream_snapshot(self):
+        from btc_updown.feeds.polymarket import ClobBookStream
+
+        stream = ClobBookStream()
+        stream._asks = {"A": {0.5: 1.0}}
+        stream._bids = {"A": {0.4: 2.0}}
+        stream._ticks = {"A": 0.01}
+        self.assertEqual(stream.snapshot("A"), ({0.4: 2.0}, {0.5: 1.0}, 0.01))
+        self.assertIsNone(stream.snapshot("B"))
+
     def test_ignores_unrelated(self):
         asks = {}
         apply_clob_message(asks, {"event_type": "last_trade_price", "asset_id": "A"})

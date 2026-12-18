@@ -1,0 +1,178 @@
+"""Rekam order book CLOB nyata ke SQLite untuk riset (tanpa trading).
+
+Menyimpan tiap detik: best bid/ask, tick size, jumlah level, dan 10 level
+teratas kedua sisi untuk setiap token market BTC 5m yang aktif. Resolusi
+market diisi setelah market tutup, sehingga data bisa dipakai untuk riset
+dengan harga ask/bid sungguhan (bukan mid).
+
+Jalankan::
+
+    python -m btc_updown.recorder --hours 24
+"""
+
+import argparse
+import json
+import signal
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from .feeds.polymarket import (
+    MARKET_INTERVAL_SECONDS,
+    ClobOdds,
+    PolymarketClient,
+    aligned_start,
+    market_slug,
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS books (
+    ts       INTEGER NOT NULL,
+    slug     TEXT NOT NULL,
+    token    TEXT NOT NULL,
+    best_bid REAL,
+    best_ask REAL,
+    tick     REAL,
+    n_bid    INTEGER,
+    n_ask    INTEGER,
+    bids     TEXT,
+    asks     TEXT,
+    PRIMARY KEY (ts, token)
+);
+CREATE TABLE IF NOT EXISTS markets (
+    slug         TEXT PRIMARY KEY,
+    start_ts     INTEGER,
+    end_ts       INTEGER,
+    condition_id TEXT,
+    resolved     TEXT,
+    finalized_at INTEGER
+);
+"""
+
+TOP_LEVELS = 10
+
+
+def compact(book: dict[float, float], reverse: bool = False) -> list[list[float]]:
+    """Level terbaik lebih dulu, dibatasi ``TOP_LEVELS``."""
+    levels = sorted(((p, s) for p, s in book.items() if s > 0), reverse=reverse)
+    return [[round(p, 6), round(s, 6)] for p, s in levels[:TOP_LEVELS]]
+
+
+def book_row(
+    ts: int,
+    slug: str,
+    token: str,
+    bids: dict[float, float],
+    asks: dict[float, float],
+    tick: float | None,
+) -> tuple:
+    best_bid = max(bids) if bids else None
+    best_ask = min(asks) if asks else None
+    return (
+        ts, slug, token, best_bid, best_ask, tick, len(bids), len(asks),
+        json.dumps(compact(bids, reverse=True)), json.dumps(compact(asks)),
+    )
+
+
+def finalize_market(conn: sqlite3.Connection, client: PolymarketClient, slug: str) -> None:
+    """Isi hasil resmi market yang sudah tutup (kalau tersedia)."""
+    try:
+        market = client.fetch_market(slug, closed_first=True)
+    except Exception:  # noqa: BLE001 - jangan hentikan recorder
+        market = None
+    resolved = market.resolved_outcome if market is not None else None
+    conn.execute(
+        "UPDATE markets SET resolved = ?, finalized_at = ? WHERE slug = ?",
+        (resolved, int(time.time()), slug),
+    )
+    conn.commit()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Rekam order book CLOB Polymarket")
+    parser.add_argument("--db", default="data/books.db", help="file SQLite output")
+    parser.add_argument("--interval", type=float, default=1.0, help="jeda sampling (detik)")
+    parser.add_argument("--hours", type=float, default=0.0, help="berhenti setelah N jam (0 = terus)")
+    args = parser.parse_args(argv)
+
+    Path(args.db).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(args.db)
+    conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+    stop = threading.Event()
+
+    def _stop(*_args):
+        stop.set()
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    client = PolymarketClient()
+    odds = ClobOdds(prefer_ws=True)
+    market = None
+    last_slug: str | None = None
+    last_fetch = 0.0
+    deadline = time.time() + args.hours * 3600 if args.hours > 0 else None
+    print(f"recorder mulai -> {args.db}", flush=True)
+
+    try:
+        while not stop.is_set():
+            if deadline is not None and time.time() >= deadline:
+                break
+            now = time.time()
+            slug = market_slug(now)
+            if market is None or slug != last_slug or now - last_fetch > 30:
+                if last_slug and slug != last_slug:
+                    start = int(last_slug.rsplit("-", 1)[-1])
+                    conn.execute(
+                        "UPDATE markets SET end_ts = ? WHERE slug = ? AND end_ts IS NULL",
+                        (start + MARKET_INTERVAL_SECONDS, last_slug),
+                    )
+                    finalize_market(conn, client, last_slug)
+                market = client.fetch_market(slug)
+                last_fetch = now
+                if market is not None:
+                    odds.update_market(market)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO markets (slug, start_ts, end_ts, condition_id) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            slug,
+                            market.start_ts or aligned_start(now),
+                            market.end_ts or aligned_start(now) + MARKET_INTERVAL_SECONDS,
+                            market.condition_id,
+                        ),
+                    )
+                    conn.commit()
+                last_slug = slug
+
+            if market is not None and odds.stream is not None:
+                ts = int(now)
+                written = False
+                for token in market.token_ids:
+                    snap = odds.stream.snapshot(token)
+                    if snap is None:
+                        continue
+                    bids, asks, tick = snap
+                    conn.execute(
+                        "INSERT OR REPLACE INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        book_row(ts, slug, token, bids, asks, tick),
+                    )
+                    written = True
+                if written:
+                    conn.commit()
+            stop.wait(max(0.2, args.interval))
+    finally:
+        odds.stop()
+        if last_slug:
+            finalize_market(conn, client, last_slug)
+        conn.close()
+    print("recorder berhenti", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

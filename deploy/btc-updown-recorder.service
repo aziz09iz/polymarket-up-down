@@ -1,0 +1,20 @@
+[Unit]
+Description=Polymarket BTC Up/Down order book recorder (research data)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/polymarket-up-down
+ExecStart=/home/ubuntu/polymarket-up-down/.venv/bin/python -m btc_updown.recorder --hours 24
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+StandardOutput=append:/home/ubuntu/polymarket-up-down/data/recorder.log
+StandardError=append:/home/ubuntu/polymarket-up-down/data/recorder.log
+
+[Install]
+WantedBy=multi-user.target

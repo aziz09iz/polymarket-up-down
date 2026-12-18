@@ -171,6 +171,7 @@ def apply_clob_message(
     ticks: dict[str, float] | None = None,
     cursors: dict[str, tuple[str, int]] | None = None,
     resync: set[str] | None = None,
+    bids: dict[str, dict[float, float]] | None = None,
 ) -> set[str]:
     """Update state order book dari satu pesan CLOB market channel.
 
@@ -217,9 +218,10 @@ def apply_clob_message(
                     need.add(asset)
                     asks.pop(asset, None)
                     continue
-            if str(change.get("side", "")).upper() != "SELL":
-                continue  # SELL = sisi ask (cursor tetap maju di atas)
-            book = asks.get(asset)
+            is_sell = str(change.get("side", "")).upper() == "SELL"
+            if not is_sell and bids is None:
+                continue  # BUY = sisi bid; dilewati kalau bid tidak dilacak
+            book = (asks if is_sell else bids).get(asset)
             if book is None:
                 continue  # tanpa snapshot book, entry tidak bisa dipakai
             try:
@@ -261,6 +263,14 @@ def apply_clob_message(
             except (KeyError, TypeError, ValueError):
                 continue
         asks[asset] = book
+        if bids is not None:
+            bid_book: dict[float, float] = {}
+            for level in msg.get("bids") or []:
+                try:
+                    bid_book[float(level["price"])] = float(level.get("size", 0))
+                except (KeyError, TypeError, ValueError):
+                    continue
+            bids[asset] = bid_book
         if ticks is not None and msg.get("tick_size") is not None:
             try:
                 ticks[asset] = float(msg["tick_size"])
@@ -276,6 +286,7 @@ class ClobBookStream:
         self.url = url
         self._lock = threading.Lock()
         self._asks: dict[str, dict[float, float]] = {}
+        self._bids: dict[str, dict[float, float]] = {}
         self._ticks: dict[str, float] = {}
         self._cursors: dict[str, tuple[str, int]] = {}  # (epoch, seq) per asset
         self._resync: set[str] = set()
@@ -328,6 +339,7 @@ class ClobBookStream:
                     last_ping = time.monotonic()
                     with self._lock:
                         self._asks.clear()  # book lama tidak valid setelah reconnect
+                        self._bids.clear()
                         self._ticks.clear()
                         self._cursors.clear()
                         self._resync.clear()
@@ -365,7 +377,8 @@ class ClobBookStream:
                         with self._lock:
                             for msg in messages:
                                 apply_clob_message(
-                                    self._asks, msg, self._ticks, self._cursors, self._resync
+                                    self._asks, msg, self._ticks, self._cursors,
+                                    self._resync, self._bids,
                                 )
                             # Gap sequence / epoch berubah: reconnect agar dapat
                             # snapshot book baru (sesuai spesifikasi resmi).
@@ -384,6 +397,7 @@ class ClobBookStream:
                     self._conn = None
                 with self._lock:
                     self._asks.clear()  # jangan pakai book basi setelah putus
+                    self._bids.clear()
                     self._ticks.clear()
                     self._cursors.clear()
                     self._resync.clear()
@@ -400,6 +414,17 @@ class ClobBookStream:
     def tick_size(self, token_id: str) -> float | None:
         with self._lock:
             return self._ticks.get(str(token_id))
+
+    def snapshot(self, token_id: str):
+        """Salinan (bids, asks, tick) untuk satu token, atau None kalau belum ada."""
+        token = str(token_id)
+        with self._lock:
+            asks = dict(self._asks.get(token) or {})
+            bids = dict(self._bids.get(token) or {})
+            tick = self._ticks.get(token)
+        if not asks and not bids:
+            return None
+        return bids, asks, tick
 
     def depth_up_to(self, token_id: str, price: float) -> float | None:
         """Total size ask di harga ≤ price (None kalau book belum ada)."""
