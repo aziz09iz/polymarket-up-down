@@ -27,7 +27,7 @@ sebelum mengaktifkannya.
 - **Settlement** dari hasil resmi Gamma; akun paper boleh memakai fallback spot.
 - **Live (opt-in)** via SDK resmi: order market FAK, guardrail stake / rugi
   harian / jumlah posisi, redeem gasless lewat relayer.
-- **Telegram (HTML + emoji)**: alert entry/skip/settle/signal/error, ringkasan
+- **Telegram (HTML + emoji)**: alert entry/skip/settle/error, ringkasan
   harian, dan command interaktif.
 - **Library-friendly**: komponen `feed`, `odds`, `engine`, `notifier` bisa
   di-inject untuk integrasi atau backtest.
@@ -210,7 +210,6 @@ Dua file, dipisah jelas:
 | `runtime.candle_limit` | `120` | Jumlah candle |
 | `notifications.level` | `all` | Level notifikasi (`/notify`) |
 | `notifications.skip_alerts` | `digest` | `digest`, `each`, atau `off` (`/set skip_alerts`) |
-| `notifications.signal_alerts` | `false` | Alert tiap sinyal (`/signal on`) |
 | `notifications.daily_summary` | `true` | Ringkasan harian (`/set daily_summary on`) |
 | `notifications.daily_summary_hour` | `0` | Jam UTC ringkasan (`/set daily_summary_hour 3`) |
 | `live.enabled` | `false` | Aktifkan eksekusi live (butuh credential + `--live`) |
@@ -236,9 +235,8 @@ Dua file, dipisah jelas:
 | `/strategy` | Strategi aktif & parameternya |
 | `/strategy on\|off <nama>` | Aktifkan/nonaktifkan satu strategi (tersimpan di config) |
 | `/settings` | Konfigurasi aktif |
-| `/set <key> <value>` | Ubah setting (stake, poll, cutoff, skip_alerts, notify, signal, daily_summary, daily_summary_hour) |
+| `/set <key> <value>` | Ubah setting (stake, poll, cutoff, skip_alerts, notify, daily_summary, daily_summary_hour) |
 | `/notify [level]` | Level notifikasi: `all`, `trades`, `settle`, `errors`, `off` |
-| `/signal [on\|off]` | Alert sinyal on/off + status sinyal sekarang |
 | `/pause` | Berhenti buka posisi baru (posisi lama tetap settle) |
 | `/resume` | Lanjut setelah pause |
 

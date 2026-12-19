@@ -131,7 +131,6 @@ SETTABLE: dict[str, tuple[str, str, type, object]] = {
     "notify": ("notify_level", "notifications.level", str, lambda v: v in NOTIFY_LEVELS),
     "daily_summary": ("daily_summary", "notifications.daily_summary", bool, None),
     "daily_summary_hour": ("daily_summary_hour", "notifications.daily_summary_hour", int, lambda v: 0 <= v <= 23),
-    "signal": ("signal_alerts", "notifications.signal_alerts", bool, None),
 }
 
 
@@ -150,7 +149,6 @@ COMMANDS: list[tuple[str, str]] = [
     ("settings", "⚙️ konfigurasi aktif"),
     ("set", "🛠️ ubah setting: /set <key> <value>"),
     ("notify", "🔔 level notifikasi"),
-    ("signal", "📡 alert sinyal on/off"),
     ("pause", "⏸️ berhenti buka posisi baru"),
     ("resume", "▶️ lanjutkan"),
 ]
@@ -205,7 +203,6 @@ class Bot:
         self.market: Market | None = None
         self._market_refreshed = 0.0
         self._alerted: set[tuple[str, str, str]] = set()
-        self._signals_seen: set[tuple[str, str, str]] = set()
         self._redeem_queue: dict[str, dict] = {}
         self._last_error_at = 0.0
         self._last_summary_day = ""
@@ -652,27 +649,7 @@ class Bot:
                 skips.setdefault((market.slug, decision.side), []).append(
                     (runtime.spec.name, decision.reason, decision.ask)
                 )
-            if decision.action in ("enter", "skip"):
-                self._signal_alert(runtime, market, decision)
         self._flush_skips(skips)
-
-    def _signal_alert(self, runtime: StrategyRuntime, market: Market, decision) -> None:
-        """Alert sinyal (terpisah dari entry/skip), diatur /signal on|off."""
-        if not self.cfg.signal_alerts:
-            return
-        key = (market.slug, runtime.spec.name, decision.side or "")
-        if key in self._signals_seen:
-            return
-        self._signals_seen.add(key)
-        odds = fmt_odds(decision.ask)
-        self._send_alert(
-            f"📡 <b>SIGNAL {side_label(decision.side)}</b>\n"
-            f"🧠 {esc(runtime.spec.name)}\n"
-            f"🏦 <code>{esc(market.slug)}</code>\n"
-            f"\n"
-            f"📝 {esc(decision.reason)}\n"
-            f"💰 Odds {odds}"
-        )
 
     def _flush_skips(self, skips: dict[tuple[str, str], list[tuple[str, str, float | None]]]) -> None:
         """Kirim alert skip: satu pesan per market+sisi (mode digest) atau per akun."""
@@ -743,7 +720,6 @@ class Bot:
             "🛠️ <b>Setting</b>\n"
             "/set · ubah setting\n"
             "/notify · level notifikasi\n"
-            "/signal · alert sinyal on/off\n"
             "\n"
             "🎮 <b>Kontrol</b>\n"
             "/pause · berhenti buka posisi\n"
@@ -942,50 +918,6 @@ class Bot:
         self._last_summary_day = day
         self.notify(self.daily_summary_text(), "summary")
 
-    def signal_text(self) -> str:
-        state = "ON 🟢" if self.cfg.signal_alerts else "OFF ⚪"
-        lines = [
-            f"📡 <b>Signal alerts</b>: <b>{state}</b>",
-            "",
-            "/signal on · aktifkan",
-            "/signal off · matikan",
-            "",
-        ]
-        market = self.current_market()
-        if market is None:
-            lines.append("🏦 Market sekarang tidak ditemukan.")
-            return "\n".join(lines)
-        lines.append(f"🏦 <code>{esc(market.slug)}</code>")
-        lines.append("")
-        try:
-            candles = self.feed.closed_candles(self.cfg.candle_limit)
-            closes = [c.close for c in candles]
-        except Exception as exc:  # noqa: BLE001 - info best effort
-            lines.append(f"⚠️ Harga error: {esc(str(exc)[:120])}")
-            return "\n".join(lines)
-
-        cache: dict[str, float | None] = {}
-
-        def ask_for(side: str):
-            if side not in cache:
-                cache[side] = self.odds.entry_ask(market, side)[0]
-            return cache[side]
-
-        for runtime in self.runtimes:
-            spec = runtime.spec
-            decision = evaluate(
-                closes, ask_for, spec.max_price, spec.period, spec.mult, spec.mode,
-                spec.low, spec.high, spec.rsi_period,
-            )
-            if decision.action == "none":
-                label = "➖ tidak ada sinyal"
-            else:
-                icon = "🎯" if decision.action == "enter" else "⏭️"
-                odds = f" · odds {fmt_odds(decision.ask)}" if decision.ask is not None else ""
-                label = f"{icon} {side_label(decision.side)}{odds}"
-            lines.append(f"<b>{esc(spec.name)}</b>: {label}")
-        return "\n".join(lines)
-
     def daily_text(self, days: int = 7) -> str:
         days = max(1, min(int(days), 60))
         per_account = {
@@ -1138,8 +1070,7 @@ class Bot:
             f"Price provider {esc(cfg.price_provider)}\n"
             "\n"
             "🔔 <b>Notifikasi</b>\n"
-            f"Level <b>{esc(cfg.notify_level)}</b> · skip {esc(cfg.skip_alerts)} · "
-            f"signal {'on' if cfg.signal_alerts else 'off'}\n"
+            f"Level <b>{esc(cfg.notify_level)}</b> · skip {esc(cfg.skip_alerts)}\n"
             f"Ringkasan harian {'on' if cfg.daily_summary else 'off'} @ {cfg.daily_summary_hour}:00 UTC\n"
             "\n"
             "🗄 <b>Sistem</b>\n"
@@ -1228,12 +1159,6 @@ class Bot:
                     except ValueError:
                         days = 7
                 self.tg.send(self.daily_text(days))
-            elif cmd == "/signal":
-                parts = text.split(maxsplit=1)
-                if len(parts) == 1:
-                    self.tg.send(self.signal_text())
-                else:
-                    self.apply_setting("signal", parts[1].strip())
             elif cmd in ("/leaderboard", "/lb"):
                 self.tg.send(self.leaderboard_text())
             elif cmd == "/notify":

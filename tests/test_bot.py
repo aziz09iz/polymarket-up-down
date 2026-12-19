@@ -252,31 +252,10 @@ class TestBotFlow(unittest.TestCase):
         self.assertEqual(bot.cfg.poll_seconds, Config().poll_seconds)
         self.assertEqual(len(self.tg.messages), 3)  # tiga balasan error
 
-    def test_signal_alert_toggle(self):
-        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
-        bot.cfg.signal_alerts = False
-        bot.tick()
-        self.assertFalse(any("SIGNAL" in m for m in self.tg.messages))
-
-    def test_signal_alert_sent_once_per_market(self):
-        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
-        bot.cfg.signal_alerts = True
-        bot.tick()
-        bot.tick()
-        signals = [m for m in self.tg.messages if "SIGNAL" in m]
-        self.assertEqual(len(signals), 1)
-
-    def test_daily_and_signal_text(self):
+    def test_daily_text(self):
         bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
         bot.tick()
         self.assertIn("Daily PnL", bot.daily_text(7))
-        self.assertIn("Signal alerts", bot.signal_text())
-
-    def test_signal_setting_from_command(self):
-        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
-        bot.cfg.signal_alerts = False
-        bot.apply_setting("signal", "on")
-        self.assertTrue(bot.cfg.signal_alerts)
 
     def test_disabled_strategy_does_not_enter(self):
         market = make_market()

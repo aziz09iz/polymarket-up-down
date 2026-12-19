@@ -15,7 +15,15 @@ paper:
   db_path: data/paper.db
 
 # Satu akun paper per strategi. Kosong = tidak ada strategi yang dijalankan.
-strategies: []
+strategies:
+  # Terbaik dari replay ask-nyata 1 hari (paper saja, tidak pernah live).
+  - name: EMA5/10 cross nolim
+    mode: ema-cross
+    period: 10
+    mult: 2.0
+    max_price: 1.01
+    paper_only: true
+    enabled: true
 
 trading:
   entry_cutoff_seconds: 30
@@ -37,7 +45,6 @@ runtime:
 notifications:
   level: 'all'            # all | trades | errors | off
   skip_alerts: digest   # digest | each | off
-  signal_alerts: true  # alert tiap sinyal (on/off via /signal)
   daily_summary: true
   daily_summary_hour: 0 # jam UTC
 

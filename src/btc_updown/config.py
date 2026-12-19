@@ -104,7 +104,6 @@ class Config:
     # Notifikasi
     notify_level: str = "all"  # all | trades | errors | off
     skip_alerts: str = "digest"  # digest | each | off
-    signal_alerts: bool = False  # kirim alert tiap sinyal (on/off via /signal)
     daily_summary: bool = True
     daily_summary_hour: int = 0  # UTC
 
@@ -177,7 +176,6 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         candle_limit=_int(runtime.get("candle_limit"), 120),
         notify_level=_as_choice(notif.get("level"), "all", NOTIFY_LEVELS),
         skip_alerts=_as_choice(notif.get("skip_alerts"), "digest", SKIP_ALERT_MODES),
-        signal_alerts=_as_bool(notif.get("signal_alerts"), False),
         daily_summary=_as_bool(notif.get("daily_summary"), True),
         daily_summary_hour=_int(notif.get("daily_summary_hour"), 0),
         live_enabled=_as_bool(live.get("enabled"), False),
