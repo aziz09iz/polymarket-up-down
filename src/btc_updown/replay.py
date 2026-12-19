@@ -23,6 +23,7 @@ from .backtest import (
     creative_variants,
     extra_variants,
     fetch_btc_candles,
+    frontier_variants,
     indicator_variants,
     research_variants,
     rsi_bb_variants,
@@ -249,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
 
     all_variants = (
         DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + indicator_variants() + timing_variants() + creative_variants()
+        + research_variants() + indicator_variants() + timing_variants() + creative_variants() + frontier_variants()
     )
     variants = [v for v in all_variants if v.mode in MODES]
     if args.only:

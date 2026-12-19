@@ -128,6 +128,90 @@ def macd(values, fast: int = 12, slow: int = 26, signal: int = 9):
     return clean[-1], sig_series[-1], clean[-1] - sig_series[-1]
 
 
+def atr(highs, lows, closes, period: int = 14) -> float | None:
+    """Average True Range (Wilder) terakhir."""
+    n = min(len(highs), len(lows), len(closes))
+    if period <= 0 or n < period + 1:
+        return None
+    trs = []
+    for i in range(1, n):
+        trs.append(
+            max(
+                highs[i] - lows[i],
+                abs(highs[i] - closes[i - 1]),
+                abs(lows[i] - closes[i - 1]),
+            )
+        )
+    value = sum(trs[:period]) / period
+    for tr in trs[period:]:
+        value = (value * (period - 1) + tr) / period
+    return value
+
+
+def donchian(highs, lows, period: int = 20) -> tuple[float, float] | None:
+    """(high tertinggi, low terendah) dari ``period`` candle SEBELUM terakhir."""
+    if period <= 0 or len(highs) < period + 1 or len(lows) < period + 1:
+        return None
+    return max(highs[-period - 1:-1]), min(lows[-period - 1:-1])
+
+
+def adx(highs, lows, closes, period: int = 14):
+    """(ADX, DI+, DI-) terakhir atau None."""
+    n = min(len(highs), len(lows), len(closes))
+    if period <= 0 or n < 2 * period + 1:
+        return None
+    trs, plus, minus = [], [], []
+    for i in range(1, n):
+        up = highs[i] - highs[i - 1]
+        down = lows[i - 1] - lows[i]
+        plus.append(max(up, 0.0) if up > down else 0.0)
+        minus.append(max(down, 0.0) if down > up else 0.0)
+        trs.append(
+            max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+        )
+
+    def wilder(values):
+        total = sum(values[:period])
+        out = [total]
+        for value in values[period:]:
+            total = total - total / period + value
+            out.append(total)
+        return out
+
+    tr_s, p_s, m_s = wilder(trs), wilder(plus), wilder(minus)
+    dxs = []
+    for tr, p, m in zip(tr_s, p_s, m_s, strict=True):
+        if tr <= 0:
+            continue
+        pdi, mdi = 100 * p / tr, 100 * m / tr
+        dxs.append(0.0 if pdi + mdi == 0 else 100 * abs(pdi - mdi) / (pdi + mdi))
+    if len(dxs) < period:
+        return None
+    value = sum(dxs[:period]) / period
+    for dx in dxs[period:]:
+        value = (value * (period - 1) + dx) / period
+    last_tr = tr_s[-1]
+    pdi = 100 * p_s[-1] / last_tr if last_tr else 0.0
+    mdi = 100 * m_s[-1] / last_tr if last_tr else 0.0
+    return value, pdi, mdi
+
+
+def obv_slope(closes, volumes, period: int = 20) -> float | None:
+    """Perubahan On-Balance Volume selama ``period`` candle terakhir."""
+    n = min(len(closes), len(volumes))
+    if period <= 0 or n < period + 1:
+        return None
+    obv = 0.0
+    values = [0.0]
+    for i in range(1, n):
+        if closes[i] > closes[i - 1]:
+            obv += volumes[i]
+        elif closes[i] < closes[i - 1]:
+            obv -= volumes[i]
+        values.append(obv)
+    return values[-1] - values[-1 - period]
+
+
 def rsi(values, period: int = 14) -> float | None:
     """Relative Strength Index (Wilder) dari nilai terakhir.
 

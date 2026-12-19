@@ -80,6 +80,14 @@ def spec_label(spec: StrategySpec) -> str:
     if spec.mode in RSI_MODES:
         tag = "momentum" if spec.mode == "rsi-momentum" else "reversal"
         return f"RSI{spec.rsi_period} {tag} {limit}"
+    if spec.mode == "donchian-break":
+        return f"Donchian{spec.period} break {limit}"
+    if spec.mode == "keltner-break":
+        return f"Keltner{spec.period}x{spec.mult:g} break {limit}"
+    if spec.mode == "adx-trend":
+        return f"ADX{spec.period} trend {limit}"
+    if spec.mode == "obv-trend":
+        return f"OBV{spec.period} trend {limit}"
     if spec.mode == "ensemble":
         return f"Ensemble {limit}"
     if spec.mode.startswith("streak-"):
@@ -625,6 +633,7 @@ class Bot:
         closes = [c.close for c in candles]
         highs = [c.high for c in candles]
         lows = [c.low for c in candles]
+        volumes = [c.volume for c in candles]
         ask_cache: dict[str, tuple[float | None, str]] = {}
 
         def ask_for(side: str):
@@ -655,7 +664,7 @@ class Bot:
                 closes, ask_for, runtime.spec.max_price,
                 runtime.spec.period, runtime.spec.mult, runtime.spec.mode,
                 runtime.spec.low, runtime.spec.high, runtime.spec.rsi_period,
-                highs, lows,
+                highs, lows, volumes,
             )
             if self.verbose:
                 self.log(

@@ -3,7 +3,20 @@
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from .indicators import bollinger, cci, ema, macd, roc, rsi, stochastic, williams_r
+from .indicators import (
+    adx,
+    atr,
+    bollinger,
+    cci,
+    donchian,
+    ema,
+    macd,
+    obv_slope,
+    roc,
+    rsi,
+    stochastic,
+    williams_r,
+)
 from .models import DOWN, UP
 
 
@@ -45,6 +58,7 @@ MODES = (
     "ema-cross", "roc-mom",
     "stoch-momentum", "stoch-reversal", "macd-cross", "williams-rev", "cci-rev",
     "ensemble", "streak-follow", "streak-fade",
+    "donchian-break", "keltner-break", "adx-trend", "obv-trend",
 )
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
@@ -116,6 +130,7 @@ def evaluate(
     rsi_period: int = 14,
     highs=None,
     lows=None,
+    volumes=None,
 ) -> Decision:
     """Evaluasi candle 1m yang sudah closed.
 
@@ -134,6 +149,7 @@ def evaluate(
         return Decision("none", reason="belum ada candle")
     highs = list(highs) if highs is not None else closes
     lows = list(lows) if lows is not None else closes
+    volumes = list(volumes) if volumes is not None else []
 
     close = closes[-1]
     bands = bollinger(closes, period, mult)
@@ -219,6 +235,57 @@ def evaluate(
             return Decision("none", close=close, reason=f"CCI {value:.1f} netral")
         decision = _apply_odds(side, ask_for, max_entry_price, base)
         return replace(decision, reason=f"CCI {value:.1f} · {decision.reason}")
+
+    if mode == "donchian-break":
+        channel = donchian(highs, lows, period)
+        if channel is None:
+            return Decision("none", reason=f"butuh {period + 1} candle", **base)
+        upper, lower = channel
+        if close > upper:
+            side = UP
+        elif close < lower:
+            side = DOWN
+        else:
+            return Decision("none", close=close, reason="di dalam channel Donchian")
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"Donchian {lower:.2f}-{upper:.2f} · {decision.reason}")
+
+    if mode == "keltner-break":
+        mid = ema(closes, period)
+        band = atr(highs, lows, closes, period)
+        if mid is None or band is None:
+            return Decision("none", reason=f"butuh {period + 1} candle", **base)
+        if close > mid + mult * band:
+            side = UP
+        elif close < mid - mult * band:
+            side = DOWN
+        else:
+            return Decision("none", close=close, reason="di dalam Keltner")
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"ATR {band:.2f} · {decision.reason}")
+
+    if mode == "adx-trend":
+        value = adx(highs, lows, closes, period)
+        if value is None:
+            return Decision("none", reason=f"butuh {2 * period + 1} candle", **base)
+        strength, di_plus, di_minus = value
+        if strength < low:  # low = ambang ADX minimum
+            return Decision("none", close=close, reason=f"ADX {strength:.1f} lemah")
+        side = UP if di_plus > di_minus else DOWN
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(
+            decision, reason=f"ADX {strength:.1f} DI+{di_plus:.0f}/DI-{di_minus:.0f} · {decision.reason}"
+        )
+
+    if mode == "obv-trend":
+        slope = obv_slope(closes, volumes, period)
+        if slope is None:
+            return Decision("none", reason="volume belum tersedia", **base)
+        if slope == 0:
+            return Decision("none", close=close, reason="OBV datar", **base)
+        side = UP if slope > 0 else DOWN
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"OBV {slope:+.0f} · {decision.reason}")
 
     if mode == "ensemble":
         rv = rsi(closes, rsi_period)

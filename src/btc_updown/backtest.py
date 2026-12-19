@@ -24,7 +24,20 @@ from statistics import NormalDist, pstdev
 
 from .feeds.http import HttpError, get_json
 from .feeds.polymarket import PolymarketClient, aligned_start
-from .indicators import bollinger, cci, ema, macd, roc, rsi, stochastic, williams_r
+from .indicators import (
+    adx,
+    atr,
+    bollinger,
+    cci,
+    donchian,
+    ema,
+    macd,
+    obv_slope,
+    roc,
+    rsi,
+    stochastic,
+    williams_r,
+)
 from .models import DOWN, UP, Candle
 
 BINANCE_KLINES = "https://api.binance.com/api/v3/klines"
@@ -204,6 +217,19 @@ def indicator_variants() -> list[Variant]:
     return out
 
 
+def frontier_variants() -> list[Variant]:
+    """Indikator baru: Donchian, Keltner (ATR), ADX/DMI, OBV."""
+    out = []
+    for period in (10, 20, 40):
+        for mp in (0.60, 1.01):
+            tag = "60c" if mp < 1 else "nolim"
+            out.append(Variant(f"Donchian{period} {tag}", period, 2.0, "donchian-break", mp))
+            out.append(Variant(f"Keltner{period}x2 {tag}", period, 2.0, "keltner-break", mp))
+            out.append(Variant(f"ADX{period} trend {tag}", period, 2.0, "adx-trend", mp, 20, 70))
+            out.append(Variant(f"OBV{period} trend {tag}", period, 2.0, "obv-trend", mp))
+    return out
+
+
 def creative_variants() -> list[Variant]:
     """Varian baru: ensemble voting dan pola streak candle."""
     out = []
@@ -305,6 +331,7 @@ def iter_candidates(
     closes = [c.close for c in candles]
     highs = [c.high for c in candles]
     lows = [c.low for c in candles]
+    volumes = [c.volume for c in candles]
     first_ts = candles[0].ts if candles else 0
     seen: set[str] = set()
     for i, candle in enumerate(candles):
@@ -350,6 +377,42 @@ def iter_candidates(
                 continue
             side = raw if variant.mode == "rsi-reversal" else (DOWN if raw == UP else UP)
             yield slug, candle, side, None
+            continue
+
+        if variant.mode == "donchian-break":
+            channel = donchian(highs[: i + 1], lows[: i + 1], variant.period)
+            if channel is None:
+                continue
+            upper, lower = channel
+            if closes[i] > upper:
+                yield slug, candle, UP, None
+            elif closes[i] < lower:
+                yield slug, candle, DOWN, None
+            continue
+
+        if variant.mode == "keltner-break":
+            mid = ema(closes[: i + 1], variant.period)
+            band = atr(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if mid is None or band is None:
+                continue
+            if closes[i] > mid + variant.mult * band:
+                yield slug, candle, UP, None
+            elif closes[i] < mid - variant.mult * band:
+                yield slug, candle, DOWN, None
+            continue
+
+        if variant.mode == "adx-trend":
+            value = adx(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if value is None or value[0] < variant.low:
+                continue
+            yield slug, candle, (UP if value[1] > value[2] else DOWN), None
+            continue
+
+        if variant.mode == "obv-trend":
+            slope = obv_slope(closes[: i + 1], volumes[: i + 1], variant.period)
+            if slope is None or slope == 0:
+                continue
+            yield slug, candle, (UP if slope > 0 else DOWN), None
             continue
 
         if variant.mode == "ensemble":
@@ -955,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--sleep", type=float, default=0.15, help="jeda antar request ke CLOB/Gamma")
     parser.add_argument("--max-markets", type=int, default=0, help="batasi jumlah market (0 = semua)")
-    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "edge", "all"], default="default",
+    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "edge", "all"], default="default",
                         help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), indicator (Stoch/MACD/Williams/CCI), edge (z-score), all")
     parser.add_argument("--csv", default="", help="simpan daftar trade ke CSV")
     parser.add_argument("--cache", default="", help="file cache data market (JSON) agar iterasi cepat")
@@ -982,10 +1045,11 @@ def main(argv: list[str] | None = None) -> int:
         "indicator": indicator_variants(),
         "timing": timing_variants(),
         "creative": creative_variants(),
+        "frontier": frontier_variants(),
         "edge": edge_variants(),
         "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
         + research_variants() + indicator_variants() + timing_variants()
-        + creative_variants() + edge_variants(),
+        + creative_variants() + frontier_variants() + edge_variants(),
     }[args.preset]
     variants = list(variants)
     if not args.no_baseline and not any(v.mode == "always-up" for v in variants):
