@@ -26,6 +26,7 @@ from .backtest import (
     research_variants,
     rsi_bb_variants,
     rsi_variants,
+    timing_variants,
 )
 from .feeds.http import get_json
 from .feeds.polymarket import aligned_start
@@ -247,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
 
     all_variants = (
         DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + indicator_variants()
+        + research_variants() + indicator_variants() + timing_variants()
     )
     variants = [v for v in all_variants if v.mode in MODES]
     if args.only:
