@@ -33,6 +33,9 @@ class StrategySpec:
     rsi_period: int = 14
     enabled: bool = True
     paper_only: bool = False  # true = tidak pernah dipakai akun live
+    # Filter waktu entry: fraksi window market yang sudah berjalan (0..1).
+    entry_min_frac: float = 0.0
+    entry_max_frac: float = 1.0
 
 
 MODES = (

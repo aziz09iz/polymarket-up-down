@@ -125,6 +125,8 @@ class Variant:
     width_max: float = 999.0  # lebar BB maksimum (% harga)
     edge_min: float = 0.05  # ambang edge untuk mode edge-z
     fee_rate: float = 0.05  # taker fee BTC 5m/15m (docs Polymarket)
+    entry_min_frac: float = 0.0  # filter waktu entry (fraksi window market)
+    entry_max_frac: float = 1.0
 
 
 DEFAULT_VARIANTS = [
@@ -199,6 +201,26 @@ def indicator_variants() -> list[Variant]:
         for mp in (0.60, 1.01):
             tag = "60c" if mp < 1 else "nolim"
             out.append(Variant(f"MACD{period} cross {tag}", period, 2.0, "macd-cross", mp))
+    return out
+
+
+def timing_variants() -> list[Variant]:
+    """Uji kapan entry bernilai: awal/tengah/akhir window 5 menit."""
+    out = []
+    bases = (
+        ("EMA5/10", 10, "ema-cross"),
+        ("ROC5", 5, "roc-mom"),
+        ("MACD20", 20, "macd-cross"),
+        ("Stoch14", 14, "stoch-momentum"),
+    )
+    for label, period, mode in bases:
+        for lo, hi, tag in ((0.0, 0.4, "awal"), (0.4, 0.8, "tengah"), (0.6, 1.0, "akhir")):
+            out.append(
+                Variant(
+                    f"{label} {tag} {lo:.1f}-{hi:.1f}", period, 2.0, mode, 1.01,
+                    entry_min_frac=lo, entry_max_frac=hi,
+                )
+            )
     return out
 
 
@@ -281,6 +303,10 @@ def iter_candidates(
         if end is not None and close_ts >= end:
             continue
         slug = f"btc-updown-5m-{start_market}"
+
+        frac = (close_ts - start_market) / 300.0
+        if not (variant.entry_min_frac <= frac <= variant.entry_max_frac):
+            continue
 
         if variant.mode in ALWAYS_MODES:
             if slug in seen:
@@ -877,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--sleep", type=float, default=0.15, help="jeda antar request ke CLOB/Gamma")
     parser.add_argument("--max-markets", type=int, default=0, help="batasi jumlah market (0 = semua)")
-    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "edge", "all"], default="default",
+    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "edge", "all"], default="default",
                         help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), indicator (Stoch/MACD/Williams/CCI), edge (z-score), all")
     parser.add_argument("--csv", default="", help="simpan daftar trade ke CSV")
     parser.add_argument("--cache", default="", help="file cache data market (JSON) agar iterasi cepat")
@@ -902,9 +928,10 @@ def main(argv: list[str] | None = None) -> int:
         "extra": extra_variants(),
         "research": research_variants(),
         "indicator": indicator_variants(),
+        "timing": timing_variants(),
         "edge": edge_variants(),
         "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + indicator_variants() + edge_variants(),
+        + research_variants() + indicator_variants() + timing_variants() + edge_variants(),
     }[args.preset]
     variants = list(variants)
     if not args.no_baseline and not any(v.mode == "always-up" for v in variants):

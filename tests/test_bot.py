@@ -87,7 +87,7 @@ class TestBotFlow(unittest.TestCase):
         return self.runtime.engine
 
     def test_settle_skips_gamma_before_market_end(self):
-        start = (int(time.time()) // 300 + 2) * 300  # market yang belum berakhir
+        start = int(time.time()) - 60  # market yang belum berakhir
         market = make_market(
             slug=f"btc-updown-5m-{start}", start_ts=start, end_ts=start + 300
         )

@@ -172,8 +172,11 @@ def replay(candles, books, resolved, variants, stake: float = 10.0,
         close_ts = candle.ts + 60
         if book is None or close_ts > start + MARKET_SECONDS - cutoff:
             continue
+        frac = (close_ts - start) / MARKET_SECONDS
         for v in variants:
             if slug in done[v.name]:
+                continue
+            if not (v.entry_min_frac <= frac <= v.entry_max_frac):
                 continue
 
             def ask_for(side, _book=book, _ts=close_ts):

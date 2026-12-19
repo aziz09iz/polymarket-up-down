@@ -633,8 +633,13 @@ class Bot:
             return ask
 
         skips: dict[tuple[str, str], list[tuple[str, str, float | None]]] = {}
+        elapsed_frac = self.market_elapsed_frac(market, candles[-1].ts + 60)
         for runtime in self.runtimes:
             if not runtime.spec.enabled:
+                continue
+            if elapsed_frac is not None and not (
+                runtime.spec.entry_min_frac <= elapsed_frac <= runtime.spec.entry_max_frac
+            ):
                 continue
             existing = runtime.engine.position_for(market.slug)
             # FAILED/WAITING boleh dicoba lagi selama sinyal masih valid; status
@@ -660,6 +665,17 @@ class Bot:
                     (runtime.spec.name, decision.reason, decision.ask)
                 )
         self._flush_skips(skips)
+
+    @staticmethod
+    def market_elapsed_frac(market: Market, close_ts: int) -> float | None:
+        """Fraksi window market yang sudah berjalan saat candle close."""
+        start = market.start_ts
+        if not start:
+            suffix = market.slug.rsplit("-", 1)[-1]
+            start = int(suffix) if suffix.isdigit() else 0
+        if not start:
+            return None
+        return (close_ts - start) / 300.0
 
     def _flush_skips(self, skips: dict[tuple[str, str], list[tuple[str, str, float | None]]]) -> None:
         """Kirim alert skip: satu pesan per market+sisi (mode digest) atau per akun."""
