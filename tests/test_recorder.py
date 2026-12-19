@@ -3,7 +3,9 @@
 import json
 import unittest
 
-from btc_updown.recorder import book_row, compact
+import sqlite3
+
+from btc_updown.recorder import INSERT_BOOK, book_row, compact
 
 
 class TestRecorder(unittest.TestCase):
@@ -32,6 +34,27 @@ class TestRecorder(unittest.TestCase):
         row = book_row(1, "slug", "token", {}, {}, None)
         self.assertIsNone(row[4])
         self.assertIsNone(row[5])
+
+    def test_insert_maps_columns_on_migrated_db(self):
+        # DB lama: kolom side ditambahkan di AKHIR lewat ALTER TABLE.
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            "CREATE TABLE books (ts INTEGER, slug TEXT, token TEXT, best_bid REAL, "
+            "best_ask REAL, tick REAL, n_bid INTEGER, n_ask INTEGER, bids TEXT, asks TEXT, "
+            "PRIMARY KEY (ts, token))"
+        )
+        conn.execute("ALTER TABLE books ADD COLUMN side TEXT")
+        conn.execute(
+            INSERT_BOOK, book_row(1, "s", "t", {0.4: 1.0}, {0.5: 2.0}, 0.01, "Up")
+        )
+        row = conn.execute(
+            "SELECT side, best_bid, best_ask, bids, asks FROM books"
+        ).fetchone()
+        self.assertEqual(row[0], "Up")
+        self.assertEqual(row[1], 0.4)
+        self.assertEqual(row[2], 0.5)
+        self.assertEqual(json.loads(row[3]), [[0.4, 1.0]])
+        self.assertEqual(json.loads(row[4]), [[0.5, 2.0]])
 
 
 if __name__ == "__main__":

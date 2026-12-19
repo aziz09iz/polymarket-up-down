@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS markets (
 
 TOP_LEVELS = 10
 
+# Nama kolom eksplisit: DB lama punya kolom side di akhir setelah ALTER TABLE,
+# jadi INSERT posisional akan menukar nilai.
+INSERT_BOOK = (
+    "INSERT OR REPLACE INTO books "
+    "(ts, slug, token, side, best_bid, best_ask, tick, n_bid, n_ask, bids, asks) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
 
 def compact(book: dict[float, float], reverse: bool = False) -> list[list[float]]:
     """Level terbaik lebih dulu, dibatasi ``TOP_LEVELS``."""
@@ -189,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                         continue
                     bids, asks, tick = snap
                     conn.execute(
-                        "INSERT OR REPLACE INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        INSERT_BOOK,
                         book_row(ts, slug, token, bids, asks, tick, sides.get(token)),
                     )
                     written = True
