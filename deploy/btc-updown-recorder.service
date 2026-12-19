@@ -2,6 +2,9 @@
 Description=Polymarket BTC Up/Down order book recorder (research data)
 After=network-online.target
 Wants=network-online.target
+OnFailure=btc-updown-alert@%n.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple

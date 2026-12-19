@@ -19,19 +19,32 @@ import os
 import time
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
+from typing import Any
 
 from .engine import PaperEngine
 from .feeds.polymarket import PolymarketClient
 
+Account: Any = None
+PolymarketError: Any = None
+RelayerApiKey: Any = None
+SecureClient: Any = None
+SessionKeyKnownScope: Any = None
+POLYMARKET_AVAILABLE = False
 try:  # pragma: no cover - tergantung environment
-    from eth_account import Account
-    from polymarket import PolymarketError, RelayerApiKey, SecureClient, SessionKeyKnownScope
+    from eth_account import Account as _Account
+    from polymarket import PolymarketError as _PolymarketError
+    from polymarket import RelayerApiKey as _RelayerApiKey
+    from polymarket import SecureClient as _SecureClient
+    from polymarket import SessionKeyKnownScope as _SessionKeyKnownScope
 
+    Account = _Account
+    PolymarketError = _PolymarketError
+    RelayerApiKey = _RelayerApiKey
+    SecureClient = _SecureClient
+    SessionKeyKnownScope = _SessionKeyKnownScope
     POLYMARKET_AVAILABLE = True
 except ImportError:  # pragma: no cover
-    Account = None
-    PolymarketError = RelayerApiKey = SecureClient = SessionKeyKnownScope = None
-    POLYMARKET_AVAILABLE = False
+    pass
 
 
 class LiveError(ValueError):
@@ -166,6 +179,8 @@ def parse_fill(resp) -> tuple[float, float] | None:
         making = getattr(resp, "making_amount", None)
         taking = getattr(resp, "taking_amount", None)
         scale = 1
+    if making is None or taking is None:
+        return None
     try:
         spent = float(making) / scale
         shares = float(taking) / scale
@@ -272,7 +287,7 @@ class LiveBroker:
         levels = []
         for level in getattr(book, "asks", None) or []:
             try:
-                price, size = float(level.price), float(level.size)
+                price, size = float(level.price or 0), float(level.size or 0)
             except (TypeError, ValueError):
                 continue
             if size > 0 and 0 < price < 1:
@@ -506,7 +521,7 @@ class LiveEngine(PaperEngine):
                 key = (row["market_slug"], row["side"])
                 totals[key] = totals.get(key, 0.0) + float(row["shares"])
 
-        mismatches = []
+        mismatches: list[dict] = []
         checked = 0
         for (slug, side), ledger in totals.items():
             market = self.broker.markets.fetch_market(slug)
@@ -556,7 +571,7 @@ class LiveEngine(PaperEngine):
         stake: float,
         candle_ts: int | None,
         btc_price: float | None,
-        bb: tuple[float, float, float] | None,
+        bb: tuple[float, float, float, float] | None,
     ) -> int:
         """Catat niat order (PENDING) SEBELUM order dikirim.
 
@@ -588,7 +603,7 @@ class LiveEngine(PaperEngine):
             (self.account, market_slug, *values),
         )
         self.db.commit()
-        return int(cur.lastrowid)
+        return int(cur.lastrowid or 0)
 
     def _set_status(self, pid: int, status: str) -> None:
         self.db.execute("UPDATE positions SET status = ? WHERE id = ?", (status, pid))
@@ -613,8 +628,13 @@ class LiveEngine(PaperEngine):
         stake: float,
         candle_ts: int | None = None,
         btc_price: float | None = None,
-        bb: tuple[float, float, float] | None = None,
-        **kwargs,
+        bb: tuple[float, float, float, float] | None = None,
+        fee_bps: float = 0.0,
+        fee_rate: float | None = None,
+        account: str | None = None,
+        max_price: float | None = None,
+        token: str | None = None,
+        tick: float | None = None,
     ) -> int | None:
         existing = self.position_for(market_slug)
         if existing is not None and existing["status"] not in ("FAILED", "WAITING"):
@@ -624,12 +644,12 @@ class LiveEngine(PaperEngine):
 
         # Token sudah dipilih Bot dari market yang sama; hindari request Gamma
         # dan baca order book tambahan tepat sebelum order.
-        token = kwargs.get("token") or self.broker.token_for(market_slug, side)
-        max_price = kwargs.get("max_price")
+        token = token or self.broker.token_for(market_slug, side)
         try:
-            book_ask, tick, depth = self.broker.market_snapshot(token, max_price)
+            book_ask, book_tick, depth = self.broker.market_snapshot(token, max_price)
+            tick = book_tick
         except Exception:  # noqa: BLE001 - pakai data strategi kalau book gagal
-            book_ask, tick, depth = None, kwargs.get("tick"), None
+            book_ask, depth = None, None
         ask = book_ask or odds
         cap = min(float(max_price if max_price is not None else ask), 0.99)
 
@@ -646,7 +666,7 @@ class LiveEngine(PaperEngine):
         # Pakai batas harga strategi sebagai max_price order (bukan ask yang
         # diamati): aturan strategi sudah lolos, jadi entry boleh terisi selama
         # masih ada ask di bawah batasnya. Harga final tetap dari fill aktual.
-        cap = min(float(kwargs.get("max_price") or ask), 0.99)
+        cap = min(float(max_price or ask), 0.99)
         try:
             response = self.broker.buy(token, stake, cap, floor_price=ask, tick=tick)
         except LiveWaiting:
@@ -674,7 +694,6 @@ class LiveEngine(PaperEngine):
 
         # Fee taker tidak ada di respons order; pakai formula resmi dari fill.
         fee = 0.0
-        fee_rate = kwargs.get("fee_rate")
         if fee_rate:
             price = fill[0] / fill[1]
             fee = round(fill[1] * fee_rate * price * (1 - price), 6)

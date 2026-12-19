@@ -67,7 +67,7 @@ def scan(
     rows = []
     for v in variants:
         result = simulate(candles, data, v, stake)
-        buckets = [[] for _ in range(periods)]
+        buckets: list[list[float]] = [[] for _ in range(periods)]
         for trade in result.trades:
             idx = min(periods - 1, max(0, int((trade.entry_ts - first) // span)))
             buckets[idx].append(trade.pnl - trade.stake * FEE_RATE * (1 - trade.odds))

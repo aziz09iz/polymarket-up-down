@@ -134,7 +134,7 @@ def parse_strategy_dict(item: dict) -> StrategySpec:
 def load_config(path: str | Path | None = None, env_path: str | Path | None = None) -> Config:
     """Baca config.yaml + rahasia dari .env."""
     p = Path(path) if path else DEFAULT_CONFIG_PATH
-    data = {}
+    data: dict = {}
     if p.exists():
         data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
@@ -304,7 +304,8 @@ def update_strategy_enabled(path: str | Path, name: str, enabled: bool) -> None:
             lines[j] = f"{match.group(1)}enabled: {value}{comment}"
             break
     else:
-        indent = re.match(r"^(\s*)", lines[item_start]).group(1) + "  "
+        match = re.match(r"^(\s*)", lines[item_start])
+        indent = (match.group(1) if match else "") + "  "
         lines.insert(item_start + 1, f"{indent}enabled: {value}")
 
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")

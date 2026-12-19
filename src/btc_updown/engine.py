@@ -163,7 +163,7 @@ class PaperEngine:
         stake: float,
         candle_ts: int | None = None,
         btc_price: float | None = None,
-        bb: tuple[float, float, float] | None = None,
+        bb: tuple[float, float, float, float] | None = None,
         fee_bps: float = 0.0,
         fee_rate: float | None = None,
         account: str | None = None,
@@ -210,7 +210,7 @@ class PaperEngine:
             "UPDATE accounts SET balance = balance - ? WHERE name = ?", (stake + fee, name)
         )
         self.db.commit()
-        return int(cur.lastrowid)
+        return int(cur.lastrowid or 0)
 
     def settle(
         self,

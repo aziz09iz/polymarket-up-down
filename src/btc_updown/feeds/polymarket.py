@@ -8,16 +8,18 @@ import json
 import threading
 import time
 from datetime import datetime
+from typing import Any
 
 from ..models import Market
 from .http import HttpError, get_json
 
+ws_connect: Any = None
 try:  # pragma: no cover - tergantung environment
-    from websockets.sync.client import connect as ws_connect
+    from websockets.sync.client import connect as _ws_connect
 
+    ws_connect = _ws_connect
     WS_AVAILABLE = True
 except ImportError:  # pragma: no cover
-    ws_connect = None
     WS_AVAILABLE = False
 
 GAMMA_URL = "https://gamma-api.polymarket.com"
@@ -221,7 +223,10 @@ def apply_clob_message(
             is_sell = str(change.get("side", "")).upper() == "SELL"
             if not is_sell and bids is None:
                 continue  # BUY = sisi bid; dilewati kalau bid tidak dilacak
-            book = (asks if is_sell else bids).get(asset)
+            target = asks if is_sell else bids
+            if target is None:
+                continue
+            book = target.get(asset)
             if book is None:
                 continue  # tanpa snapshot book, entry tidak bisa dipakai
             try:
@@ -245,7 +250,7 @@ def apply_clob_message(
             ticks[asset] = float(msg["new_tick_size"])
         except (KeyError, TypeError, ValueError):
             pass
-        return
+        return need
     if etype == "book":
         epoch = str(msg.get("epoch") or "")
         seq = int(msg.get("seq") or 0)
@@ -256,13 +261,13 @@ def apply_clob_message(
             cursors[asset] = (epoch, seq)
             if resync is not None:
                 resync.discard(asset)
-        book: dict[float, float] = {}
+        snapshot_book: dict[float, float] = {}
         for level in msg.get("asks") or []:
             try:
-                book[float(level["price"])] = float(level.get("size", 0))
+                snapshot_book[float(level["price"])] = float(level.get("size", 0))
             except (KeyError, TypeError, ValueError):
                 continue
-        asks[asset] = book
+        asks[asset] = snapshot_book
         if bids is not None:
             bid_book: dict[float, float] = {}
             for level in msg.get("bids") or []:
@@ -293,7 +298,7 @@ class ClobBookStream:
         self._tokens: tuple[str, ...] = ()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._conn = None
+        self._conn: Any = None
         self._conn_lock = threading.Lock()
 
     def set_tokens(self, token_ids) -> None:

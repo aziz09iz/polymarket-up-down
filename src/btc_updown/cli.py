@@ -240,7 +240,10 @@ def run_live(cfg, tg, args) -> int:
         runtime.engine.db.commit()
 
     stake = min(cfg.stake, limits.max_stake)
-    bot = Bot(cfg, tg=tg, runtimes=runtimes, verbose=args.verbose, settings_path=args.config)
+    bot = Bot(
+        cfg, tg=tg, runtimes=runtimes, verbose=args.verbose,
+        settings_path=args.config, listen_commands=not args.no_commands,
+    )
     bot.log(
         f"mulai LIVE · {len(specs)} strategi · modal/akun {money(allocation)} · "
         f"stake {money(stake)} (max {limits.max_stake:g}) · "
@@ -278,6 +281,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--live", action="store_true", help="eksekusi order nyata (butuh live.enabled)")
     parser.add_argument("--config", default="config.yaml", help="path config.yaml")
+    parser.add_argument(
+        "--no-commands", action="store_true",
+        help="jangan poll command Telegram (pakai kalau service lain sudah polling token yang sama)",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -303,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
 
     bot = Bot(
         cfg, tg=tg, verbose=args.verbose, settings_path=args.config,
-        book_fn=sdk_book_reader(),
+        book_fn=sdk_book_reader(), listen_commands=not args.no_commands,
     )
     bot.log(
         f"mulai · paper only · {len(bot.runtimes)} akun · stake {money(cfg.stake)} · "

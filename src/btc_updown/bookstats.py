@@ -59,7 +59,7 @@ def analyze(db_path: str) -> dict:
 
     spreads: list[float] = []
     sums: list[float] = []
-    fill_n = defaultdict(int)
+    fill_n: dict[float, int] = defaultdict(int)
     fill_vwaps = defaultdict(list)
     samples = 0
     runs = defaultdict(list)  # threshold -> durasi (detik)

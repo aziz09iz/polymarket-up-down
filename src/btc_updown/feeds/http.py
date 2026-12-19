@@ -99,7 +99,8 @@ def _request(
         if resp.status_code >= 400:
             raise HttpError(resp.status_code, url, (resp.text or "")[:500])
         return resp.text
-    raise last_error  # pragma: no cover - loop selalu return/raise
+    assert last_error is not None  # pragma: no cover - loop selalu return/raise
+    raise last_error
 
 
 def get_json(url: str, params: dict | None = None, headers: dict | None = None,

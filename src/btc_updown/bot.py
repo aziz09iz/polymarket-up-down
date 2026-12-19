@@ -3,7 +3,9 @@
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .config import (
     NOTIFY_LEVELS,
@@ -123,7 +125,7 @@ NOTIFY_KINDS = {
 }
 
 # Setting yang bisa diubah dari Telegram: key -> (atribut Config, path YAML, caster, validasi)
-SETTABLE: dict[str, tuple[str, str, type, object]] = {
+SETTABLE: dict[str, tuple[str, str, Callable[[str], Any], Callable[[Any], bool] | None]] = {
     "stake": ("stake", "paper.stake", float, lambda v: v > 0),
     "poll": ("poll_seconds", "runtime.poll_seconds", float, lambda v: v >= 1),
     "cutoff": ("entry_cutoff_seconds", "trading.entry_cutoff_seconds", int, lambda v: v >= 0),
@@ -173,6 +175,7 @@ class Bot:
         verbose: bool = False,
         settings_path: str = "config.yaml",
         book_fn=None,
+        listen_commands: bool = True,
     ):
         self.cfg = cfg
         self.settings_path = settings_path
@@ -191,6 +194,8 @@ class Bot:
         self.clock = clock
         self.verbose = verbose
         self.book_fn = book_fn  # opsional: reader book SDK untuk entry paper
+        # Dua service dengan token Telegram sama tidak boleh polling bersamaan.
+        self.listen_commands = listen_commands
 
         self.running = True
         self.paused = False
@@ -203,6 +208,7 @@ class Bot:
         self.market: Market | None = None
         self._market_refreshed = 0.0
         self._alerted: set[tuple[str, str, str]] = set()
+        self._entry_failures: dict[str, dict] = {}  # digest harian entry gagal
         self._redeem_queue: dict[str, dict] = {}
         self._last_error_at = 0.0
         self._last_summary_day = ""
@@ -278,10 +284,11 @@ class Bot:
         runtime = next(
             (rt for rt in self._unique_runtimes() if hasattr(rt.engine, "reconcile")), None
         )
-        if runtime is None:
+        reconcile = getattr(runtime.engine, "reconcile", None) if runtime else None
+        if reconcile is None:
             return
         try:
-            info = runtime.engine.reconcile()
+            info = reconcile()
         except Exception as exc:  # noqa: BLE001 - info best effort
             self.notify(f"⚠️ Rekonsiliasi gagal: {esc(str(exc)[:200])}", "error")
             return
@@ -388,8 +395,11 @@ class Bot:
         """Redeem on-chain untuk akun live (kalau diaktifkan)."""
         if not hasattr(runtime.engine, "redeem"):
             return
+        redeem = getattr(runtime.engine, "redeem", None)
+        if redeem is None:
+            return
         try:
-            info = runtime.engine.redeem(market)
+            info = redeem(market)
         except Exception as exc:  # noqa: BLE001 - jangan matikan bot karena redeem
             self.notify(f"⚠️ Redeem ditunda: {esc(str(exc)[:200])}", "error")
             self._redeem_queue.setdefault(
@@ -438,8 +448,11 @@ class Bot:
             if market is None or market.resolved_outcome is None:
                 _backoff()
                 continue
+            redeem = getattr(live_runtime.engine, "redeem", None)
+            if redeem is None:
+                continue
             try:
-                info = live_runtime.engine.redeem(market)
+                info = redeem(market)
             except Exception as exc:  # noqa: BLE001
                 self.log("redeem retry gagal:", slug, exc)
                 _backoff()
@@ -545,17 +558,14 @@ class Bot:
             )
         except ValueError as exc:
             kind = getattr(exc, "kind", None)
-            if kind == "waiting":
-                # Sekali per market, jangan spam tiap tick.
-                key = (market.slug, "waiting")
-                if key not in self._alerted:
-                    self._alerted.add(key)
-                    self.notify(
-                        f"⏳ Menunggu likuiditas ({esc(runtime.spec.name)}): {esc(exc)}", "skip"
-                    )
-            elif kind == "no_fill":
-                # Likuiditas bergeser/habis: bukan error, coba lagi tick berikutnya.
-                self.notify(f"⏭️ Entry tidak terisi ({esc(runtime.spec.name)}): {esc(exc)}", "skip")
+            if kind in ("waiting", "no_fill"):
+                # Jangan alert per kejadian: kumpulkan untuk digest harian.
+                rec = self._entry_failures.setdefault(
+                    runtime.spec.name, {"waiting": 0, "no_fill": 0, "last": ""}
+                )
+                rec[kind] += 1
+                rec["last"] = str(exc)[:160]
+                self.log(f"[{runtime.spec.name}] {kind}: {exc}")
             else:
                 self.notify(f"⚠️ Gagal entry ({esc(runtime.spec.name)}): {esc(exc)}", "error")
             return
@@ -646,7 +656,7 @@ class Bot:
             if decision.action == "enter":
                 self.enter(runtime, market, candles[-1], decision)
             elif decision.action == "skip":
-                skips.setdefault((market.slug, decision.side), []).append(
+                skips.setdefault((market.slug, decision.side or ""), []).append(
                     (runtime.spec.name, decision.reason, decision.ask)
                 )
         self._flush_skips(skips)
@@ -755,26 +765,52 @@ class Bot:
         return f"∑ Total · 💵 {money(total_bal)} · 📈 equity {money(total_eq)} · PnL {total_pnl:+.2f}"
 
     def status_text(self) -> str:
+        """Ringkas satu pesan: mode, market, saldo wallet vs ledger, posisi."""
         market = self.current_market()
         ws_odds = "🟢" if getattr(self.odds, "websocket_active", False) else "⚪"
+        runtimes = self._unique_runtimes()
+        ledger = sum(rt.engine.stats()["balance"] for rt in runtimes)
+
+        wallet = None
+        for runtime in runtimes:
+            broker = getattr(runtime.engine, "broker", None)
+            if broker is None:
+                continue
+            try:
+                wallet = broker.collateral_balance()
+            except Exception:  # noqa: BLE001 - info best effort
+                wallet = None
+            break
+
         lines = [
-            "📊 <b>Status Bot</b>",
-            "",
-            f"⏯ Mode: <b>{'PAUSED' if self.paused else 'AKTIF'}</b> · "
-            f"{'LIVE' if self.is_live() else 'paper'}",
-            f"🕸 Data: harga 🟢 · odds {ws_odds}",
-            f"⏱ Uptime {self.uptime_text()} · poll {self.cfg.poll_seconds:g}s",
+            "📊 <b>Status</b>",
+            f"⏯ <b>{'PAUSED' if self.paused else 'AKTIF'}</b> · "
+            f"{'LIVE' if self.is_live() else 'paper'} · ⏱ {self.uptime_text()}",
         ]
         if market:
             left = max(0, int(market.end_ts - self.clock()))
             lines.append(f"🏦 <code>{esc(market.slug)}</code> · ⏳ {left}s")
-        lines.append("━━━━━━━━━━━━━━━━")
-        for runtime in self._unique_runtimes():
-            lines.append("")
-            lines.extend(self._account_block(runtime, brief=True))
-        lines.append("")
-        lines.append("━━━━━━━━━━━━━━━━")
-        lines.append(self._totals())
+        lines.append(f"🕸 Harga 🟢 · odds {ws_odds} · poll {self.cfg.poll_seconds:g}s")
+
+        if wallet is not None:
+            lines.append(
+                f"💵 Wallet {money(wallet)} · ledger {money(ledger)} · "
+                f"selisih {wallet - ledger:+.2f}"
+            )
+        else:
+            lines.append(f"💵 Ledger {money(ledger)}")
+
+        opens = [
+            (runtime.engine.account, pos)
+            for runtime in runtimes
+            for pos in runtime.engine.open_positions()
+        ]
+        lines.append(f"🎯 Posisi terbuka: <b>{len(opens)}</b>")
+        for account, pos in opens[:5]:
+            lines.append(
+                f"· {side_label(pos['side'])} @{pos['odds']:.2f} {money(pos['stake'])} "
+                f"· {esc(account)} · <code>{esc(pos['market_slug'])}</code>"
+            )
         return "\n".join(lines)
 
     def market_text(self) -> str:
@@ -906,6 +942,13 @@ class Bot:
         open_pos = sum(rt.engine.stats()["open"] for rt in self._unique_runtimes())
         lines.append("")
         lines.append(f"🎯 Posisi open: {open_pos}")
+        if self._entry_failures:
+            lines.append("")
+            lines.append("⚠️ <b>Entry gagal (digest)</b>")
+            for name, rec in self._entry_failures.items():
+                lines.append(
+                    f"· {esc(name)}: no-fill {rec['no_fill']} · menunggu {rec['waiting']}"
+                )
         return "\n".join(lines)
 
     def maybe_daily_summary(self) -> None:
@@ -917,6 +960,7 @@ class Bot:
             return
         self._last_summary_day = day
         self.notify(self.daily_summary_text(), "summary")
+        self._entry_failures.clear()
 
     def daily_text(self, days: int = 7) -> str:
         days = max(1, min(int(days), 60))
@@ -975,8 +1019,9 @@ class Bot:
             parts.append("Tidak ada akun live.")
         else:
             parts.append("")
+            reconcile = getattr(runtime.engine, "reconcile", None)
             try:
-                info = runtime.engine.reconcile()
+                info = reconcile() if reconcile else None
             except Exception as exc:  # noqa: BLE001 - info best effort
                 parts.append(f"⚠️ {esc(str(exc)[:150])}")
                 info = None
@@ -1212,7 +1257,7 @@ class Bot:
                 self.tg.set_commands(COMMANDS)
             except Exception as exc:  # noqa: BLE001
                 self.log("telegram set_commands error:", exc)
-        if hasattr(self.tg, "start_listener"):
+        if self.listen_commands and hasattr(self.tg, "start_listener"):
             try:
                 if self.tg.start_listener():
                     if hasattr(self.tg, "wake_event"):

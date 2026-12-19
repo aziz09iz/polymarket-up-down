@@ -72,6 +72,30 @@ class TestEdgeSignal(unittest.TestCase):
         self.assertGreater(res.skips, 0)
 
 
+class TestCosts(unittest.TestCase):
+    def _run(self, **kwargs):
+        candles = [Candle(i * 60, 100, 100, 100, 100) for i in range(3)]
+        data = {
+            "btc-updown-5m-0": MarketData(
+                "btc-updown-5m-0", 0, 300, "Up",
+                {"Up": [(0, 0.5)], "Down": [(0, 0.5)]},
+            )
+        }
+        variant = Variant("t", 20, 2.0, "always-up", 1.01)
+        return simulate(candles, data, variant, 10.0, **kwargs)
+
+    def test_default_is_cost_aware(self):
+        trade = self._run().trades[0]
+        self.assertAlmostEqual(trade.odds, 0.505)  # mid + setengah spread
+        expected = 10 / 0.505 - 10 - 10 * 0.05 * (1 - 0.505)
+        self.assertAlmostEqual(trade.pnl, expected)
+
+    def test_costs_can_be_disabled(self):
+        trade = self._run(fee_rate=0.0, spread=0.0).trades[0]
+        self.assertAlmostEqual(trade.odds, 0.5)
+        self.assertAlmostEqual(trade.pnl, 10.0)
+
+
 class TestCache(unittest.TestCase):
     def test_roundtrip(self):
         data = {"m1": MarketData("m1", 0, 300, "Up", {"Up": [(0, 0.5), (60, 0.6)]})}

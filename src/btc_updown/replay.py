@@ -155,10 +155,10 @@ def load_books(
 def replay(candles, books, resolved, variants, stake: float = 10.0,
            cutoff: int = 30, fee: float = FEE_RATE) -> dict[str, dict]:
     """Putar ulang sinyal dengan ask nyata. Return hasil per varian."""
-    results = {
+    results: dict[str, dict] = {
         v.name: {"trades": [], "skip_price": 0, "skip_depth": 0} for v in variants
     }
-    done = {v.name: set() for v in variants}
+    done: dict[str, set[str]] = {v.name: set() for v in variants}
     closes: list[float] = []
     highs: list[float] = []
     lows: list[float] = []

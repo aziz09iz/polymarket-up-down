@@ -369,14 +369,14 @@ def iter_candidates(
             _mid, upper, lower = bands
             close = candle.close
             if variant.mode == "bb-rsi-confirm":
-                side = UP if (close > upper and value >= variant.high) else DOWN if (close < lower and value <= variant.low) else None
+                pick = UP if (close > upper and value >= variant.high) else DOWN if (close < lower and value <= variant.low) else None
             elif variant.mode == "bb-rsi-fade":
-                side = DOWN if (close > upper and value >= variant.high) else UP if (close < lower and value <= variant.low) else None
+                pick = DOWN if (close > upper and value >= variant.high) else UP if (close < lower and value <= variant.low) else None
             elif variant.mode == "bb-rsi-early":
-                side = UP if (close > upper and value < variant.high) else DOWN if (close < lower and value > variant.low) else None
+                pick = UP if (close > upper and value < variant.high) else DOWN if (close < lower and value > variant.low) else None
             else:  # rsi-band-rev
-                side = UP if (value <= variant.low and close <= lower) else DOWN if (value >= variant.high and close >= upper) else None
-            if side is None:
+                pick = UP if (value <= variant.low and close <= lower) else DOWN if (value >= variant.high and close >= upper) else None
+            if pick is None:
                 continue
             yield slug, candle, side, bands
             continue
@@ -508,6 +508,8 @@ def simulate_edge(
     cutoff: int = 30,
     start: int | None = None,
     end: int | None = None,
+    fee_rate: float = 0.05,
+    spread: float = 0.005,
 ) -> VariantResult:
     """Entry berbasis edge probabilitas (z-score) vs harga kontrak.
 
@@ -545,12 +547,17 @@ def simulate_edge(
             continue
         z = (candle.close - candles[open_idx].open) / (sigma * minutes**0.5)
         p_up = NormalDist().cdf(z)
-        ask_up = price_at(market.history.get(UP, []), close_ts)
-        ask_down = price_at(market.history.get(DOWN, []), close_ts)
-        if ask_up is None or ask_down is None or not (0 < ask_up < 1 and 0 < ask_down < 1):
+        mid_up = price_at(market.history.get(UP, []), close_ts)
+        mid_down = price_at(market.history.get(DOWN, []), close_ts)
+        if (
+            mid_up is None or mid_down is None
+            or not (0 < mid_up < 1 and 0 < mid_down < 1)
+        ):
             result.missing += 1
             continue
-        fee = variant.fee_rate
+        ask_up = min(mid_up + spread, 0.999)
+        ask_down = min(mid_down + spread, 0.999)
+        fee = fee_rate
         edge_up = p_up - ask_up - fee * ask_up * (1 - ask_up)
         edge_down = (1 - p_up) - ask_down - fee * ask_down * (1 - ask_down)
         if edge_up >= edge_down:
@@ -580,9 +587,20 @@ def simulate(
     cutoff: int = 30,
     start: int | None = None,
     end: int | None = None,
+    fee_rate: float = 0.05,
+    spread: float = 0.005,
 ) -> VariantResult:
+    """Simulasi satu varian.
+
+    Default sudah biaya-aware: ``spread`` mendekatkan harga mid ke ask
+    (setengah spread 1 sen) dan ``fee_rate`` taker dipotong dari PnL. Set
+    keduanya 0 untuk hasil lama yang optimistis.
+    """
     if variant.mode == "edge-z":
-        return simulate_edge(candles, data, variant, stake, cutoff, start, end)
+        return simulate_edge(
+            candles, data, variant, stake, cutoff, start, end,
+            fee_rate=fee_rate, spread=spread,
+        )
     result = VariantResult(variant)
     done: set[str] = set()
     for slug, candle, side, _bands in iter_candidates(candles, variant, cutoff, start, end):
@@ -592,17 +610,20 @@ def simulate(
         if market is None or market.resolved is None:
             result.missing += 1
             continue
-        odds = price_at(market.history.get(side, []), candle.ts + 60)
-        if odds is None or not (0 < odds < 1):
+        mid = price_at(market.history.get(side, []), candle.ts + 60)
+        if mid is None or not (0 < mid < 1):
             result.missing += 1
             continue
+        odds = min(mid + spread, 0.999)  # mid -> perkiraan ask
         if odds > variant.max_price:
             result.skips += 1
             continue
         won = side == market.resolved
         shares = stake / odds
+        fee = stake * fee_rate * (1 - odds)
+        gross = shares - stake if won else -stake
         result.trades.append(
-            Trade(slug, side, odds, market.resolved, won, shares - stake if won else -stake, stake, candle.ts + 60)
+            Trade(slug, side, odds, market.resolved, won, gross - fee, stake, candle.ts + 60)
         )
         done.add(slug)
     return result
@@ -622,6 +643,8 @@ def run_walk_forward(
     baseline: Variant | None = BASELINE_VARIANT,
     min_trades: int = 3,
     progress=print,
+    fee_rate: float = 0.05,
+    spread: float = 0.005,
 ) -> list[dict]:
     """Pilih varian terbaik di train, ukur di test yang belum dilihat.
 
@@ -637,14 +660,18 @@ def run_walk_forward(
     while t + train + test <= last:
         train_end, test_end = t + train, t + train + test
         ranked = sorted(
-            (simulate(candles, data, v, stake, cutoff, t, train_end) for v in variants),
+            (simulate(candles, data, v, stake, cutoff, t, train_end, fee_rate, spread)
+             for v in variants),
             key=lambda r: r.metrics()["pnl"],
             reverse=True,
         )
         best = next((r for r in ranked if r.metrics()["n"] >= min_trades), ranked[0])
-        test_res = simulate(candles, data, best.variant, stake, cutoff, train_end, test_end)
+        test_res = simulate(
+            candles, data, best.variant, stake, cutoff, train_end, test_end, fee_rate, spread
+        )
         base_res = (
-            simulate(candles, data, baseline, stake, cutoff, train_end, test_end) if baseline else None
+            simulate(candles, data, baseline, stake, cutoff, train_end, test_end, fee_rate, spread)
+            if baseline else None
         )
         folds.append({"train_best": best, "test": test_res, "baseline": base_res,
                       "start": t, "end": test_end})
@@ -799,10 +826,15 @@ def run_backtest(
     max_markets: int = 0,
     progress=print,
     cache_path: str = "",
+    fee_rate: float = 0.05,
+    spread: float = 0.005,
 ) -> list[VariantResult]:
     variants = variants or DEFAULT_VARIANTS
     candles, data = load_data(hours, variants, sleep_seconds, max_markets, progress, cache_path)
-    return [simulate(candles, data, variant, stake) for variant in variants]
+    return [
+        simulate(candles, data, variant, stake, fee_rate=fee_rate, spread=spread)
+        for variant in variants
+    ]
 
 
 def print_report(results: list[VariantResult]) -> None:
@@ -822,8 +854,9 @@ def print_report(results: list[VariantResult]) -> None:
         )
     print(
         "\nEdge = win% - avg odds (edge per trade di atas harga kontrak).\n"
-        "Catatan: odds historis = harga mid/trade CLOB (bukan ask penuh); "
-        "stake tetap; settle pakai hasil resmi Gamma."
+        "Default biaya-aware: odds = mid + perkiraan setengah spread, fee taker "
+        "0.05 dipotong dari PnL (--no-costs untuk mematikan). "
+        "Stake tetap; settle pakai hasil resmi Gamma."
     )
 
 
@@ -854,7 +887,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--test-hours", type=float, default=12)
     parser.add_argument("--no-baseline", action="store_true",
                         help="jangan sertakan pembanding always-UP")
+    parser.add_argument("--spread", type=float, default=0.005,
+                        help="perkiraan setengah spread mid->ask (default 0.005)")
+    parser.add_argument("--no-costs", action="store_true",
+                        help="matikan fee dan spread (hasil lama yang optimistis)")
     args = parser.parse_args(argv)
+    fee_rate = 0.0 if args.no_costs else 0.05
+    spread = 0.0 if args.no_costs else args.spread
 
     variants = {
         "default": DEFAULT_VARIANTS,
@@ -876,6 +915,7 @@ def main(argv: list[str] | None = None) -> int:
         folds = run_walk_forward(
             candles, data, variants, args.stake,
             train_hours=args.train_hours, test_hours=args.test_hours,
+            fee_rate=fee_rate, spread=spread,
         )
         print_walk_forward(folds)
         return 0
@@ -887,6 +927,8 @@ def main(argv: list[str] | None = None) -> int:
         sleep_seconds=args.sleep,
         max_markets=args.max_markets,
         cache_path=args.cache,
+        fee_rate=fee_rate,
+        spread=spread,
     )
     print_report(results)
     if args.csv:

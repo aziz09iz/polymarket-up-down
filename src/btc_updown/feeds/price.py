@@ -8,16 +8,18 @@ WebSocket dipakai untuk update real-time candle 1 menit. Kalau paket
 import json
 import threading
 import time
+from typing import Any
 
 from ..models import Candle
 from .http import HttpError, get_json
 
+ws_connect: Any = None
 try:  # pragma: no cover - tergantung environment
-    from websockets.sync.client import connect as ws_connect
+    from websockets.sync.client import connect as _ws_connect
 
+    ws_connect = _ws_connect
     WS_AVAILABLE = True
 except ImportError:  # pragma: no cover
-    ws_connect = None
     WS_AVAILABLE = False
 
 BINANCE_WS = "wss://stream.binance.com:9443/stream?streams=btcusdt@kline_1m"
@@ -81,7 +83,7 @@ class BinanceKlineStream:
         self.wake_event: threading.Event | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._conn = None
+        self._conn: Any = None
         self._conn_lock = threading.Lock()
 
     def start(self) -> bool:

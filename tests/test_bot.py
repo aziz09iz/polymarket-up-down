@@ -252,6 +252,32 @@ class TestBotFlow(unittest.TestCase):
         self.assertEqual(bot.cfg.poll_seconds, Config().poll_seconds)
         self.assertEqual(len(self.tg.messages), 3)  # tiga balasan error
 
+    def test_entry_failures_go_to_digest_not_alerts(self):
+        from btc_updown.live import LiveNoFill
+
+        class FailingEngine(PaperEngine):
+            def __init__(self):
+                super().__init__(":memory:", 1000.0, account="fail")
+
+            def open_position(self, *args, **kwargs):
+                raise LiveNoFill("no orders found to match")
+
+        tg = QuietTelegram()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=tg,
+            runtimes=[StrategyRuntime(StrategySpec("F", 20, 2.0, "breakout", 0.60), FailingEngine())],
+            market_fn=lambda slug: make_market(slug),
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()
+        bot.tick()
+        self.assertFalse(any("Entry tidak terisi" in m for m in tg.messages))
+        summary = bot.daily_summary_text()
+        self.assertIn("Entry gagal", summary)
+        self.assertIn("no-fill 2", summary)
+
     def test_daily_text(self):
         bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
         bot.tick()

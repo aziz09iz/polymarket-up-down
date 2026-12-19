@@ -224,16 +224,16 @@ def evaluate(
         if value is None:
             return Decision("none", reason=f"butuh {rsi_period + 1} candle, ada {len(closes)}")
         if mode == "bb-rsi-confirm":
-            side = UP if (close > upper and value >= high) else DOWN if (close < lower and value <= low) else None
+            pick = UP if (close > upper and value >= high) else DOWN if (close < lower and value <= low) else None
         elif mode == "bb-rsi-fade":
-            side = DOWN if (close > upper and value >= high) else UP if (close < lower and value <= low) else None
+            pick = DOWN if (close > upper and value >= high) else UP if (close < lower and value <= low) else None
         elif mode == "bb-rsi-early":
-            side = UP if (close > upper and value < high) else DOWN if (close < lower and value > low) else None
+            pick = UP if (close > upper and value < high) else DOWN if (close < lower and value > low) else None
         else:  # rsi-band-rev: ekstrem ganda lalu berharap pembalikan
-            side = UP if (value <= low and close <= lower) else DOWN if (value >= high and close >= upper) else None
-        if side is None:
+            pick = UP if (value <= low and close <= lower) else DOWN if (value >= high and close >= upper) else None
+        if pick is None:
             return Decision("none", reason=f"RSI {value:.1f} + band belum cocok", **base)
-        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        decision = _apply_odds(pick, ask_for, max_entry_price, base)
         return replace(decision, reason=f"RSI {value:.1f} · {decision.reason}")
 
     if mode in TREND_MODES:
