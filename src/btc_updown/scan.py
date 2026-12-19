@@ -16,6 +16,7 @@ import time
 from .backtest import (
     BASELINE_VARIANT,
     DEFAULT_VARIANTS,
+    creative_variants,
     edge_variants,
     extra_variants,
     indicator_variants,
@@ -40,11 +41,12 @@ def preset_variants(name: str = "all"):
         "research": research_variants(),
         "indicator": indicator_variants(),
         "timing": timing_variants(),
+        "creative": creative_variants(),
         "edge": edge_variants(),
     }
     if name == "all":
         out = []
-        for key in ("default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "edge"):
+        for key in ("default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "edge"):
             out += table[key]
         return out + [BASELINE_VARIANT]
     return table[name] + [BASELINE_VARIANT]
@@ -98,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--preset",
         default="all",
-        choices=["all", "default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "edge"],
+        choices=["all", "default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "edge"],
     )
     parser.add_argument("--cache", default="data/btc_cache.json")
     parser.add_argument("--min-trades", type=int, default=5, help="minimum trade per periode")

@@ -204,6 +204,21 @@ def indicator_variants() -> list[Variant]:
     return out
 
 
+def creative_variants() -> list[Variant]:
+    """Varian baru: ensemble voting dan pola streak candle."""
+    out = []
+    for period in (5, 14, 20):
+        for mp in (0.60, 1.01):
+            tag = "60c" if mp < 1 else "nolim"
+            out.append(Variant(f"Ensemble p{period} {tag}", period, 2.0, "ensemble", mp, 30, 70, 5))
+    for n in (2, 3, 4):
+        for mp in (0.60, 1.01):
+            tag = "60c" if mp < 1 else "nolim"
+            out.append(Variant(f"Streak{n} follow {tag}", n, 2.0, "streak-follow", mp))
+            out.append(Variant(f"Streak{n} fade {tag}", n, 2.0, "streak-fade", mp))
+    return out
+
+
 def timing_variants() -> list[Variant]:
     """Uji kapan entry bernilai: awal/tengah/akhir window 5 menit."""
     out = []
@@ -335,6 +350,43 @@ def iter_candidates(
                 continue
             side = raw if variant.mode == "rsi-reversal" else (DOWN if raw == UP else UP)
             yield slug, candle, side, None
+            continue
+
+        if variant.mode == "ensemble":
+            rv = rsi(closes[: i + 1], variant.rsi_period)
+            mv = macd(closes[: i + 1], max(2, variant.period // 2), variant.period,
+                      max(2, variant.period // 4))
+            sv = stochastic(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if rv is None or mv is None or sv is None:
+                continue
+            k, hist = sv[0], mv[2]
+            up_votes = int(rv >= variant.high) + int(hist > 0) + int(k >= variant.high)
+            down_votes = int(rv <= variant.low) + int(hist < 0) + int(k <= variant.low)
+            if up_votes >= 2:
+                yield slug, candle, UP, None
+            elif down_votes >= 2:
+                yield slug, candle, DOWN, None
+            continue
+
+        if variant.mode in ("streak-follow", "streak-fade"):
+            streak = 0
+            for j in range(i, 0, -1):
+                if closes[j] > closes[j - 1]:
+                    direction = 1
+                elif closes[j] < closes[j - 1]:
+                    direction = -1
+                else:
+                    break
+                if streak and (streak > 0) != (direction > 0):
+                    break
+                streak += direction
+            if abs(streak) < variant.period:
+                continue
+            rising = streak > 0
+            if variant.mode == "streak-follow":
+                yield slug, candle, (UP if rising else DOWN), None
+            else:
+                yield slug, candle, (DOWN if rising else UP), None
             continue
 
         if variant.mode in STOCH_MODES:
@@ -903,7 +955,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--sleep", type=float, default=0.15, help="jeda antar request ke CLOB/Gamma")
     parser.add_argument("--max-markets", type=int, default=0, help="batasi jumlah market (0 = semua)")
-    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "edge", "all"], default="default",
+    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "edge", "all"], default="default",
                         help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), indicator (Stoch/MACD/Williams/CCI), edge (z-score), all")
     parser.add_argument("--csv", default="", help="simpan daftar trade ke CSV")
     parser.add_argument("--cache", default="", help="file cache data market (JSON) agar iterasi cepat")
@@ -929,9 +981,11 @@ def main(argv: list[str] | None = None) -> int:
         "research": research_variants(),
         "indicator": indicator_variants(),
         "timing": timing_variants(),
+        "creative": creative_variants(),
         "edge": edge_variants(),
         "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + indicator_variants() + timing_variants() + edge_variants(),
+        + research_variants() + indicator_variants() + timing_variants()
+        + creative_variants() + edge_variants(),
     }[args.preset]
     variants = list(variants)
     if not args.no_baseline and not any(v.mode == "always-up" for v in variants):

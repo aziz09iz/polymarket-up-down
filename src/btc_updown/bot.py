@@ -80,6 +80,11 @@ def spec_label(spec: StrategySpec) -> str:
     if spec.mode in RSI_MODES:
         tag = "momentum" if spec.mode == "rsi-momentum" else "reversal"
         return f"RSI{spec.rsi_period} {tag} {limit}"
+    if spec.mode == "ensemble":
+        return f"Ensemble {limit}"
+    if spec.mode.startswith("streak-"):
+        tag = "follow" if spec.mode == "streak-follow" else "fade"
+        return f"Streak{spec.period} {tag} {limit}"
     if spec.mode in STOCH_MODES:
         tag = "momentum" if spec.mode == "stoch-momentum" else "reversal"
         return f"Stoch{spec.period} {tag} {limit}"

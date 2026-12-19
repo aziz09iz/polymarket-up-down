@@ -44,6 +44,7 @@ MODES = (
     "bb-rsi-confirm", "bb-rsi-fade", "bb-rsi-early", "rsi-band-rev",
     "ema-cross", "roc-mom",
     "stoch-momentum", "stoch-reversal", "macd-cross", "williams-rev", "cci-rev",
+    "ensemble", "streak-follow", "streak-fade",
 )
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
@@ -218,6 +219,46 @@ def evaluate(
             return Decision("none", close=close, reason=f"CCI {value:.1f} netral")
         decision = _apply_odds(side, ask_for, max_entry_price, base)
         return replace(decision, reason=f"CCI {value:.1f} · {decision.reason}")
+
+    if mode == "ensemble":
+        rv = rsi(closes, rsi_period)
+        mv = macd(closes, max(2, period // 2), period, max(2, period // 4))
+        sv = stochastic(highs, lows, closes, period)
+        if rv is None or mv is None or sv is None:
+            return Decision("none", reason="indikator ensemble belum siap", **base)
+        k, hist = sv[0], mv[2]
+        up_votes = int(rv >= high) + int(hist > 0) + int(k >= high)
+        down_votes = int(rv <= low) + int(hist < 0) + int(k <= low)
+        if up_votes >= 2:
+            side = UP
+        elif down_votes >= 2:
+            side = DOWN
+        else:
+            return Decision("none", reason=f"ensemble netral (U{up_votes}/D{down_votes})", **base)
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"ensemble U{up_votes}/D{down_votes} · {decision.reason}")
+
+    if mode in ("streak-follow", "streak-fade"):
+        streak = 0
+        for i in range(len(closes) - 1, 0, -1):
+            if closes[i] > closes[i - 1]:
+                direction = 1
+            elif closes[i] < closes[i - 1]:
+                direction = -1
+            else:
+                break
+            if streak and (streak > 0) != (direction > 0):
+                break
+            streak += direction
+        if abs(streak) < period:
+            return Decision("none", reason=f"streak {streak:+d} < {period}", **base)
+        rising = streak > 0
+        if mode == "streak-follow":
+            side = UP if rising else DOWN
+        else:
+            side = DOWN if rising else UP
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"streak {streak:+d} · {decision.reason}")
 
     if mode in COMBINED_MODES:
         if bands is None:

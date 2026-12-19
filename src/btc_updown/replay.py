@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .backtest import (
     DEFAULT_VARIANTS,
+    creative_variants,
     extra_variants,
     fetch_btc_candles,
     indicator_variants,
@@ -248,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
 
     all_variants = (
         DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + indicator_variants() + timing_variants()
+        + research_variants() + indicator_variants() + timing_variants() + creative_variants()
     )
     variants = [v for v in all_variants if v.mode in MODES]
     if args.only:
