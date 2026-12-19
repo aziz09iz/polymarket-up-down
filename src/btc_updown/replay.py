@@ -215,7 +215,7 @@ def summarize(results: dict[str, dict], stake: float = 10.0) -> list[tuple]:
         fee = sum(t[5] for t in trades)
         staked = stake * n
         rows.append((name, n, wins / n * 100, odds, pnl, pnl - fee,
-                     (pnl - fee) / staked * 100, res["skip_depth"]))
+                     (pnl - fee) / staked * 100, res["skip_price"], res["skip_depth"]))
     rows.sort(key=lambda r: -r[5])
     return rows
 
@@ -224,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Replay sinyal dengan ask nyata")
     parser.add_argument("--db", default="data/books.db")
     parser.add_argument("--stake", type=float, default=10.0)
+    parser.add_argument("--only", default="", help="filter nama varian (dipisah koma)")
     args = parser.parse_args(argv)
 
     conn = sqlite3.connect(args.db)
@@ -245,13 +246,22 @@ def main(argv: list[str] | None = None) -> int:
         + research_variants() + indicator_variants()
     )
     variants = [v for v in all_variants if v.mode in MODES]
+    if args.only:
+        keys = [k.strip().lower() for k in args.only.split(",") if k.strip()]
+        variants = [v for v in variants if any(k in v.name.lower() for k in keys)]
     results = replay(candles, books, resolved, variants, stake=args.stake)
 
-    hdr = f"{'variant':38s}{'N':>5s}{'win%':>6s}{'ask':>6s}{'PnL':>9s}{'net':>9s}{'ROI':>7s}{'skipD':>6s}"
+    hdr = (
+        f"{'variant':38s}{'N':>5s}{'win%':>6s}{'ask':>6s}{'PnL':>9s}"
+        f"{'net':>9s}{'ROI':>7s}{'skipP':>6s}{'skipD':>6s}"
+    )
     print("\n" + hdr)
     print("-" * len(hdr))
-    for name, n, win, odds, pnl, net, roi, skipd in summarize(results, args.stake):
-        print(f"{name[:38]:38s}{n:5d}{win:5.1f}%{odds:6.3f}{pnl:+9.2f}{net:+9.2f}{roi:+6.1f}%{skipd:6d}")
+    for name, n, win, odds, pnl, net, roi, skipp, skipd in summarize(results, args.stake):
+        print(
+            f"{name[:38]:38s}{n:5d}{win:5.1f}%{odds:6.3f}{pnl:+9.2f}{net:+9.2f}"
+            f"{roi:+6.1f}%{skipp:6d}{skipd:6d}"
+        )
     return 0
 
 
