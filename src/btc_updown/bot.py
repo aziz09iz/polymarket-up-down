@@ -429,7 +429,7 @@ class Bot:
             if now < state["next"]:
                 continue
 
-            def _backoff() -> None:
+            def _backoff(state=state, slug=slug) -> None:
                 state["attempts"] += 1
                 wait = min(300 * (2 ** min(state["attempts"], 4)), 3600)
                 state["next"] = now + wait

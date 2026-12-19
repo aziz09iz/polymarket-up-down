@@ -18,7 +18,7 @@ import csv
 import json
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import NormalDist, pstdev
 
@@ -674,7 +674,7 @@ def print_walk_forward(folds: list[dict]) -> None:
         tm = fold["test"].metrics()
         tr = fold["train_best"].metrics()
         bm = fold["baseline"].metrics() if fold["baseline"] else None
-        start = datetime.fromtimestamp(fold["start"], timezone.utc).strftime("%d %H:%M")
+        start = datetime.fromtimestamp(fold["start"], UTC).strftime("%d %H:%M")
         print(
             f"Fold {i} ({start}): pilih {fold['train_best'].variant.name[:32]:32s} "
             f"train {tr['pnl']:+8.2f} (N {tr['n']:3d}) -> test {tm['pnl']:+8.2f} "
@@ -756,8 +756,8 @@ def load_data(
     candles = fetch_btc_candles(start_ts - 3600, end_ts)  # buffer untuk BB
     if not candles:
         raise RuntimeError("tidak ada candle BTC")
-    span = datetime.fromtimestamp(candles[0].ts, timezone.utc).strftime("%H:%M")
-    span_end = datetime.fromtimestamp(candles[-1].ts, timezone.utc).strftime("%H:%M")
+    span = datetime.fromtimestamp(candles[0].ts, UTC).strftime("%H:%M")
+    span_end = datetime.fromtimestamp(candles[-1].ts, UTC).strftime("%H:%M")
     progress(f"{len(candles)} candle ({span} - {span_end} UTC)")
 
     needed = candidate_markets(candles, variants)

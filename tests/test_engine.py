@@ -15,6 +15,9 @@ class TestPaperEngine(unittest.TestCase):
     def tearDown(self):
         self.engine.close()
 
+    def test_busy_timeout_is_set(self):
+        self.assertEqual(self.engine.db.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+
     def test_initial_balance(self):
         self.assertEqual(self.engine.balance(), 1000.0)
         self.assertEqual(self.engine.start_balance(), 1000.0)

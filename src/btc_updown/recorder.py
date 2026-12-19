@@ -129,7 +129,9 @@ def main(argv: list[str] | None = None) -> int:
 
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(args.db)
-    conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+    conn.executescript(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;"
+    )
     conn.executescript(SCHEMA)
     cols = [r[1] for r in conn.execute("PRAGMA table_info(books)")]
     if "side" not in cols:  # DB lama sebelum kolom side
@@ -190,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             if market is not None and odds.stream is not None:
                 ts = int(now)
                 written = False
-                sides = dict(zip(market.token_ids, market.outcomes))
+                sides = dict(zip(market.token_ids, market.outcomes, strict=False))
                 for token in market.token_ids:
                     snap = odds.stream.snapshot(token)
                     if snap is None:

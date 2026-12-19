@@ -119,7 +119,7 @@ def macd(values, fast: int = 12, slow: int = 26, signal: int = 9):
     slow_s = _ema_series(values, slow)
     line = [
         f - s if f is not None and s is not None else None
-        for f, s in zip(fast_s, slow_s)
+        for f, s in zip(fast_s, slow_s, strict=True)
     ]
     clean = [x for x in line if x is not None]
     sig_series = _ema_series(clean, signal)

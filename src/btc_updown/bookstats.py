@@ -53,6 +53,7 @@ def _sides_for(slug: str, rows, cache: dict) -> dict:
 
 def analyze(db_path: str) -> dict:
     conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA busy_timeout = 5000")  # recorder bisa menulis bersamaan
     cache_path = Path("data/token_sides.json")
     cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
 

@@ -1,7 +1,7 @@
 """Aturan entry: sinyal Bollinger / arah candle + filter odds maksimum."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Callable
 
 from .indicators import bollinger, cci, ema, macd, roc, rsi, stochastic, williams_r
 from .models import DOWN, UP
@@ -184,7 +184,7 @@ def evaluate(
     if mode == "macd-cross":
         value = macd(closes, max(2, period // 2), period, max(2, period // 4))
         if value is None:
-            return Decision("none", reason=f"butuh candle lebih banyak untuk MACD")
+            return Decision("none", reason="butuh candle lebih banyak untuk MACD")
         _line, _signal, hist = value
         side = UP if hist > 0 else DOWN
         decision = _apply_odds(side, ask_for, max_entry_price, base)

@@ -1,6 +1,5 @@
 """Unit test lapisan live dengan klien SDK tiruan (tanpa network)."""
 
-import time
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace

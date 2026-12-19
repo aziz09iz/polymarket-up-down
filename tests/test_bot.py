@@ -394,7 +394,7 @@ class TestBotFlow(unittest.TestCase):
                     feed=MockFeed(),
                     tg=QuietTelegram(),
                     runtimes=[StrategyRuntime(StrategySpec("R", 20, 2.0, "breakout", 0.60), engine)],
-                    market_fn=lambda slug: market,
+                    market_fn=lambda slug, _market=market: _market,
                     odds=MockOdds({"Up": 0.55, "Down": 0.45}),
                 )
                 bot.tick()

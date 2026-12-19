@@ -66,6 +66,9 @@ class PaperEngine:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(db_path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        # Bot, recorder, dan analisa bisa mengakses DB bersamaan: tunggu lock
+        # sebentar daripada langsung "database is locked".
+        self.db.execute("PRAGMA busy_timeout = 5000")
         self.db.executescript(SCHEMA)
         self._migrate()
         self.db.executescript(INDEXES)

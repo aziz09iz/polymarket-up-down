@@ -1,0 +1,5 @@
+# Tooling pengembangan (bukan runtime). Install: pip install -r requirements-dev.txt
+pytest==9.2.0
+pytest-cov
+ruff==0.17.8
+mypy==2.5.0

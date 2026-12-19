@@ -1,9 +1,8 @@
 """Unit test helper recorder book (tanpa network)."""
 
 import json
-import unittest
-
 import sqlite3
+import unittest
 
 from btc_updown.recorder import INSERT_BOOK, book_row, compact
 

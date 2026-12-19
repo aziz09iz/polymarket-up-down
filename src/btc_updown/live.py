@@ -408,7 +408,7 @@ class LiveRiskGroup:
 
     def __init__(self, max_daily_loss: float):
         self.max_daily_loss = max_daily_loss
-        self.engines: list["LiveEngine"] = []
+        self.engines: list[LiveEngine] = []
 
     def register(self, engine: "LiveEngine") -> None:
         self.engines.append(engine)

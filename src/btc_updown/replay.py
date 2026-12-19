@@ -18,7 +18,6 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .feeds.http import get_json
 from .backtest import (
     DEFAULT_VARIANTS,
     extra_variants,
@@ -28,6 +27,7 @@ from .backtest import (
     rsi_bb_variants,
     rsi_variants,
 )
+from .feeds.http import get_json
 from .feeds.polymarket import aligned_start
 from .models import DOWN, UP
 from .strategy import MODES, evaluate
@@ -101,7 +101,7 @@ def load_token_sides(slugs, cache_path: str = "") -> dict[str, dict[str, str]]:
             if isinstance(outcomes, str):
                 outcomes = json.loads(outcomes)
             if tokens and outcomes:
-                cache[slug] = {str(t): o for t, o in zip(tokens, outcomes)}
+                cache[slug] = {str(t): o for t, o in zip(tokens, outcomes, strict=False)}
         time.sleep(0.15)
     if path is not None and missing:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     conn = sqlite3.connect(args.db)
+    conn.execute("PRAGMA busy_timeout = 5000")  # recorder bisa menulis bersamaan
     slugs = [r[0] for r in conn.execute("SELECT DISTINCT slug FROM books")]
     token_sides = load_token_sides(slugs, "data/token_sides.json")
     books, resolved = load_books(conn, token_sides)
