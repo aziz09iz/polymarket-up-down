@@ -13,7 +13,7 @@ class TestBookStats(unittest.TestCase):
 
     def test_fill_vwap_walks_levels(self):
         # 1 pUSD: 1 share @0.4 (0.4) + 1.2 share @0.5 (0.6) = 2.2 shares
-        self.assertAlmostEqual(fill_vwap([(0.4, 1.0), (0.5, 10.0)], 0.45), 1 / 2.2)
+        self.assertAlmostEqual(fill_vwap([(0.4, 1.0), (0.5, 10.0)], 0.55), 1 / 2.2)
 
     def test_fill_vwap_returns_none_when_depth_short(self):
         self.assertIsNone(fill_vwap([(0.5, 1.0)], 0.4))
