@@ -80,6 +80,14 @@ def spec_label(spec: StrategySpec) -> str:
     if spec.mode in RSI_MODES:
         tag = "momentum" if spec.mode == "rsi-momentum" else "reversal"
         return f"RSI{spec.rsi_period} {tag} {limit}"
+    if spec.mode == "squeeze-break":
+        return f"Squeeze{spec.period} break {limit}"
+    if spec.mode == "vwap-trend":
+        return f"VWAP{spec.period} trend {limit}"
+    if spec.mode == "longshot-buy":
+        return f"Longshot ≤{spec.low:.2f} {limit}"
+    if spec.mode == "favorite-buy":
+        return f"Favorit ≥{spec.high:.2f} {limit}"
     if spec.mode in ("mfi-momentum", "mfi-reversal"):
         tag = "momentum" if spec.mode == "mfi-momentum" else "reversal"
         return f"MFI{spec.period} {tag} {limit}"

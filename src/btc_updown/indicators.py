@@ -213,6 +213,19 @@ def obv_slope(closes, volumes, period: int = 20) -> float | None:
     return values[-1] - values[-1 - period]
 
 
+def vwap(values, volumes, period: int = 20) -> float | None:
+    """VWAP rolling ``period`` candle terakhir."""
+    n = min(len(values), len(volumes))
+    if period <= 0 or n < period:
+        return None
+    total = 0.0
+    size = 0.0
+    for i in range(n - period, n):
+        total += values[i] * volumes[i]
+        size += volumes[i]
+    return total / size if size else None
+
+
 def mfi(highs, lows, closes, volumes, period: int = 14) -> float | None:
     """Money Flow Index - RSI berbobot volume (0-100)."""
     n = min(len(highs), len(lows), len(closes), len(volumes))

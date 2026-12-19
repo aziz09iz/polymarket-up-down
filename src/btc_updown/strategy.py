@@ -18,6 +18,7 @@ from .indicators import (
     roc,
     rsi,
     stochastic,
+    vwap,
     williams_r,
 )
 from .models import DOWN, UP
@@ -63,6 +64,7 @@ MODES = (
     "ensemble", "streak-follow", "streak-fade",
     "donchian-break", "keltner-break", "adx-trend", "obv-trend",
     "mfi-momentum", "mfi-reversal", "cmf-trend", "fisher-cross",
+    "squeeze-break", "vwap-trend", "longshot-buy", "favorite-buy",
 )
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
@@ -239,6 +241,45 @@ def evaluate(
             return Decision("none", close=close, reason=f"CCI {value:.1f} netral")
         decision = _apply_odds(side, ask_for, max_entry_price, base)
         return replace(decision, reason=f"CCI {value:.1f} · {decision.reason}")
+
+    if mode == "squeeze-break":
+        bands = bollinger(closes, period, mult)
+        band = atr(highs, lows, closes, period)
+        if bands is None or band is None:
+            return Decision("none", reason=f"butuh {period + 1} candle", **base)
+        _mid, upper, lower = bands
+        if (upper - lower) < 2 * mult * band:
+            return Decision("none", reason="squeeze - tunggu ekspansi", **base)
+        if close > upper:
+            side = UP
+        elif close < lower:
+            side = DOWN
+        else:
+            return Decision("none", reason="belum menembus band", **base)
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"ekspansi ATR {band:.2f} · {decision.reason}")
+
+    if mode == "vwap-trend":
+        value = vwap(closes, volumes, period)
+        if value is None:
+            return Decision("none", reason="butuh volume/candle lebih banyak", **base)
+        decision = _apply_odds(UP if close > value else DOWN, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"VWAP {value:.2f} · {decision.reason}")
+
+    if mode in ("longshot-buy", "favorite-buy"):
+        ask_up, ask_down = ask_for(UP), ask_for(DOWN)
+        if ask_up is None or ask_down is None:
+            return Decision("none", reason="odds tidak tersedia", **base)
+        if mode == "longshot-buy":
+            pick = UP if ask_up <= low else DOWN if ask_down <= low else None
+            label = "longshot"
+        else:
+            pick = UP if ask_up >= high else DOWN if ask_down >= high else None
+            label = "favorit"
+        if pick is None:
+            return Decision("none", reason=f"tidak ada {label} ekstrem", **base)
+        decision = _apply_odds(pick, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"{label} · {decision.reason}")
 
     if mode in ("mfi-momentum", "mfi-reversal"):
         value = mfi(highs, lows, closes, volumes, period)

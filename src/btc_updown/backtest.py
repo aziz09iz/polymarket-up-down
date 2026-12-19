@@ -39,6 +39,7 @@ from .indicators import (
     roc,
     rsi,
     stochastic,
+    vwap,
     williams_r,
 )
 from .models import DOWN, UP, Candle
@@ -231,6 +232,18 @@ def frontier_variants() -> list[Variant]:
             out.append(Variant(f"MFI{period} rev {tag}", period, 2.0, "mfi-reversal", mp, 20, 80))
             out.append(Variant(f"CMF{period} trend {tag}", period, 2.0, "cmf-trend", mp))
             out.append(Variant(f"Fisher{period} cross {tag}", period, 2.0, "fisher-cross", mp))
+            out.append(Variant(f"Squeeze{period} break {tag}", period, 2.0, "squeeze-break", mp))
+            out.append(Variant(f"VWAP{period} trend {tag}", period, 2.0, "vwap-trend", mp))
+    return out
+
+
+def extreme_variants() -> list[Variant]:
+    """Varian yang butuh odds: beli longshot murah / favorit mahal (replay saja)."""
+    out = []
+    for thr in (0.05, 0.10, 0.15):
+        out.append(Variant(f"Longshot <= {thr:.2f}", 20, 2.0, "longshot-buy", 1.01, thr, 70))
+    for thr in (0.85, 0.90, 0.95):
+        out.append(Variant(f"Favorit >= {thr:.2f}", 20, 2.0, "favorite-buy", 1.01, 30, thr))
     return out
 
 
@@ -380,6 +393,27 @@ def iter_candidates(
                 continue
             side = raw if variant.mode == "rsi-reversal" else (DOWN if raw == UP else UP)
             yield slug, candle, side, None
+            continue
+
+        if variant.mode == "squeeze-break":
+            bands = bollinger(closes[: i + 1], variant.period, variant.mult)
+            band = atr(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if bands is None or band is None:
+                continue
+            _mid, upper, lower = bands
+            if (upper - lower) < 2 * variant.mult * band:
+                continue
+            if closes[i] > upper:
+                yield slug, candle, UP, None
+            elif closes[i] < lower:
+                yield slug, candle, DOWN, None
+            continue
+
+        if variant.mode == "vwap-trend":
+            value = vwap(closes[: i + 1], volumes[: i + 1], variant.period)
+            if value is None:
+                continue
+            yield slug, candle, (UP if closes[i] > value else DOWN), None
             continue
 
         if variant.mode in ("mfi-momentum", "mfi-reversal"):
