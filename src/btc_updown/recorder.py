@@ -89,6 +89,27 @@ def finalize_market(conn: sqlite3.Connection, client: PolymarketClient, slug: st
     conn.commit()
 
 
+def backfill_markets(
+    conn: sqlite3.Connection,
+    client: PolymarketClient,
+    limit: int = 50,
+    min_age: int = 120,
+) -> int:
+    """Finalisasi market yang sudah tutup tapi hasilnya belum tercatat.
+
+    Resolusi resmi sering belum tersedia tepat saat market berakhir, jadi
+    dicek ulang beberapa saat kemudian secara berkala.
+    """
+    rows = conn.execute(
+        "SELECT slug FROM markets WHERE resolved IS NULL AND end_ts < ? "
+        "ORDER BY end_ts DESC LIMIT ?",
+        (int(time.time()) - min_age, limit),
+    ).fetchall()
+    for (slug,) in rows:
+        finalize_market(conn, client, slug)
+    return len(rows)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Rekam order book CLOB Polymarket")
     parser.add_argument("--db", default="data/books.db", help="file SQLite output")
@@ -116,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     last_slug: str | None = None
     last_fetch = 0.0
     deadline = time.time() + args.hours * 3600 if args.hours > 0 else None
+    last_backfill = 0.0
     print(f"recorder mulai -> {args.db}", flush=True)
 
     try:
@@ -123,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
             if deadline is not None and time.time() >= deadline:
                 break
             now = time.time()
+            if now - last_backfill >= 300:  # hasil resmi menyusul beberapa menit
+                last_backfill = now
+                backfill_markets(conn, client)
             slug = market_slug(now)
             if market is None or slug != last_slug or now - last_fetch > 30:
                 if last_slug and slug != last_slug:
