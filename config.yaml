@@ -34,6 +34,14 @@ strategies:
     entry_max_frac: 1.0
     paper_only: true
     enabled: true
+  # Konsisten positif di scan mid maupun replay ask-nyata.
+  - name: Donchian10 nolim
+    mode: donchian-break
+    period: 10
+    mult: 2.0
+    max_price: 1.01
+    paper_only: true
+    enabled: true
 
 trading:
   entry_cutoff_seconds: 30
