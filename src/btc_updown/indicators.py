@@ -1,5 +1,6 @@
 """Indikator teknikal sederhana (tanpa numpy)."""
 
+import math
 from statistics import pstdev
 
 
@@ -210,6 +211,57 @@ def obv_slope(closes, volumes, period: int = 20) -> float | None:
             obv -= volumes[i]
         values.append(obv)
     return values[-1] - values[-1 - period]
+
+
+def mfi(highs, lows, closes, volumes, period: int = 14) -> float | None:
+    """Money Flow Index - RSI berbobot volume (0-100)."""
+    n = min(len(highs), len(lows), len(closes), len(volumes))
+    if period <= 0 or n < period + 1:
+        return None
+    typical = [(highs[i] + lows[i] + closes[i]) / 3 for i in range(n)]
+    pos = neg = 0.0
+    for i in range(n - period, n):
+        flow = typical[i] * volumes[i]
+        if typical[i] > typical[i - 1]:
+            pos += flow
+        elif typical[i] < typical[i - 1]:
+            neg += flow
+    if neg == 0:
+        return 100.0
+    return 100.0 - 100.0 / (1.0 + pos / neg)
+
+
+def cmf(highs, lows, closes, volumes, period: int = 20) -> float | None:
+    """Chaikin Money Flow (-1..1) dari ``period`` candle terakhir."""
+    n = min(len(highs), len(lows), len(closes), len(volumes))
+    if period <= 0 or n < period:
+        return None
+    flow = total = 0.0
+    for i in range(n - period, n):
+        rng = highs[i] - lows[i]
+        if rng > 0:
+            flow += ((closes[i] - lows[i]) - (highs[i] - closes[i])) / rng * volumes[i]
+        total += volumes[i]
+    return flow / total if total else None
+
+
+def fisher(highs, lows, closes, period: int = 10):
+    """(Fisher transform, nilai sebelumnya) terakhir atau None."""
+    n = min(len(highs), len(lows), len(closes))
+    if period <= 0 or n < period:
+        return None
+    x = value = previous = 0.0
+    for end in range(period, n + 1):
+        hh = max(highs[end - period:end])
+        ll = min(lows[end - period:end])
+        if hh == ll:
+            continue
+        mid = (closes[end - 1] - ll) / (hh - ll) - 0.5
+        x = 0.33 * (2 * mid) + 0.67 * x
+        x = max(-0.999, min(0.999, x))
+        previous = value
+        value = 0.5 * math.log((1 + x) / (1 - x)) + 0.5 * previous
+    return value, previous
 
 
 def rsi(values, period: int = 14) -> float | None:

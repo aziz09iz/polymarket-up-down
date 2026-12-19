@@ -29,9 +29,12 @@ from .indicators import (
     atr,
     bollinger,
     cci,
+    cmf,
     donchian,
     ema,
+    fisher,
     macd,
+    mfi,
     obv_slope,
     roc,
     rsi,
@@ -208,8 +211,6 @@ def indicator_variants() -> list[Variant]:
             tag = "60c" if mp < 1 else "nolim"
             out.append(Variant(f"Stoch{period} mom {tag}", period, 2.0, "stoch-momentum", mp, 20, 80))
             out.append(Variant(f"Stoch{period} rev {tag}", period, 2.0, "stoch-reversal", mp, 20, 80))
-            out.append(Variant(f"Williams{period} rev {tag}", period, 2.0, "williams-rev", mp, 20, 80))
-            out.append(Variant(f"CCI{period} rev {tag}", period, 2.0, "cci-rev", mp))
     for period in (10, 20, 40):
         for mp in (0.60, 1.01):
             tag = "60c" if mp < 1 else "nolim"
@@ -226,7 +227,10 @@ def frontier_variants() -> list[Variant]:
             out.append(Variant(f"Donchian{period} {tag}", period, 2.0, "donchian-break", mp))
             out.append(Variant(f"Keltner{period}x2 {tag}", period, 2.0, "keltner-break", mp))
             out.append(Variant(f"ADX{period} trend {tag}", period, 2.0, "adx-trend", mp, 20, 70))
-            out.append(Variant(f"OBV{period} trend {tag}", period, 2.0, "obv-trend", mp))
+            out.append(Variant(f"MFI{period} mom {tag}", period, 2.0, "mfi-momentum", mp, 20, 80))
+            out.append(Variant(f"MFI{period} rev {tag}", period, 2.0, "mfi-reversal", mp, 20, 80))
+            out.append(Variant(f"CMF{period} trend {tag}", period, 2.0, "cmf-trend", mp))
+            out.append(Variant(f"Fisher{period} cross {tag}", period, 2.0, "fisher-cross", mp))
     return out
 
 
@@ -241,7 +245,6 @@ def creative_variants() -> list[Variant]:
         for mp in (0.60, 1.01):
             tag = "60c" if mp < 1 else "nolim"
             out.append(Variant(f"Streak{n} follow {tag}", n, 2.0, "streak-follow", mp))
-            out.append(Variant(f"Streak{n} fade {tag}", n, 2.0, "streak-fade", mp))
     return out
 
 
@@ -377,6 +380,33 @@ def iter_candidates(
                 continue
             side = raw if variant.mode == "rsi-reversal" else (DOWN if raw == UP else UP)
             yield slug, candle, side, None
+            continue
+
+        if variant.mode in ("mfi-momentum", "mfi-reversal"):
+            value = mfi(highs[: i + 1], lows[: i + 1], closes[: i + 1], volumes[: i + 1], variant.period)
+            if value is None:
+                continue
+            if value <= variant.low:
+                raw = UP
+            elif value >= variant.high:
+                raw = DOWN
+            else:
+                continue
+            yield slug, candle, (raw if variant.mode == "mfi-reversal" else (DOWN if raw == UP else UP)), None
+            continue
+
+        if variant.mode == "cmf-trend":
+            value = cmf(highs[: i + 1], lows[: i + 1], closes[: i + 1], volumes[: i + 1], variant.period)
+            if value is None or value == 0:
+                continue
+            yield slug, candle, (UP if value > 0 else DOWN), None
+            continue
+
+        if variant.mode == "fisher-cross":
+            value = fisher(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.period)
+            if value is None:
+                continue
+            yield slug, candle, (UP if value[0] > value[1] else DOWN), None
             continue
 
         if variant.mode == "donchian-break":

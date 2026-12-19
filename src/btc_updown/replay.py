@@ -165,10 +165,12 @@ def replay(candles, books, resolved, variants, stake: float = 10.0,
     closes: list[float] = []
     highs: list[float] = []
     lows: list[float] = []
+    volumes: list[float] = []
     for candle in candles:
         closes.append(candle.close)
         highs.append(candle.high)
         lows.append(candle.low)
+        volumes.append(candle.volume)
         start = aligned_start(candle.ts)
         slug = f"btc-updown-5m-{start}"
         book = books.get(slug)
@@ -187,7 +189,7 @@ def replay(candles, books, resolved, variants, stake: float = 10.0,
 
             d = evaluate(
                 closes, ask_for, v.max_price, v.period, v.mult, v.mode,
-                v.low, v.high, v.rsi_period, highs, lows,
+                v.low, v.high, v.rsi_period, highs, lows, volumes,
             )
             if d.action != "enter" or d.ask is None:
                 if d.action == "skip" and d.reason.startswith("odds"):

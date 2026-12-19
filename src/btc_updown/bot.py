@@ -80,6 +80,13 @@ def spec_label(spec: StrategySpec) -> str:
     if spec.mode in RSI_MODES:
         tag = "momentum" if spec.mode == "rsi-momentum" else "reversal"
         return f"RSI{spec.rsi_period} {tag} {limit}"
+    if spec.mode in ("mfi-momentum", "mfi-reversal"):
+        tag = "momentum" if spec.mode == "mfi-momentum" else "reversal"
+        return f"MFI{spec.period} {tag} {limit}"
+    if spec.mode == "cmf-trend":
+        return f"CMF{spec.period} trend {limit}"
+    if spec.mode == "fisher-cross":
+        return f"Fisher{spec.period} cross {limit}"
     if spec.mode == "donchian-break":
         return f"Donchian{spec.period} break {limit}"
     if spec.mode == "keltner-break":

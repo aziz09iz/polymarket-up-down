@@ -5,8 +5,11 @@ import unittest
 from btc_updown.indicators import (
     bollinger,
     cci,
+    cmf,
     ema,
+    fisher,
     macd,
+    mfi,
     roc,
     rsi,
     sma,
@@ -92,6 +95,21 @@ class TestNewIndicators(unittest.TestCase):
         lows = [100.0] * 20 + [50.0]
         closes = [100.0] * 20 + [50.0]
         self.assertLess(cci(highs, lows, closes, 20), -100)
+
+    def test_mfi_bounds_and_extremes(self):
+        self.assertTrue(0 <= mfi([10] * 20, [9] * 20, [9.5] * 20, [1] * 20, 14) <= 100)
+        # semua flow positif -> 100
+        rising = list(range(20))
+        self.assertEqual(mfi(rising, rising, rising, [1] * 20, 14), 100.0)
+
+    def test_cmf_sign(self):
+        self.assertGreater(cmf([10] * 20, [9] * 20, [10] * 20, [1] * 20, 20), 0)
+        self.assertLess(cmf([10] * 20, [9] * 20, [9] * 20, [1] * 20, 20), 0)
+
+    def test_fisher_returns_pair(self):
+        value = fisher([10] * 20, [9] * 20, [9.5] * 20, 10)
+        self.assertEqual(len(value), 2)
+        self.assertIsNone(fisher([10], [9], [9.5], 10))
 
     def test_macd_rising_is_positive(self):
         # Akselerasi (i^2) supaya MACD di atas signal line-nya.
