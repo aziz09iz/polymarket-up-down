@@ -331,6 +331,19 @@ class LiveBroker:
             raise LiveError(f"order ditolak: {reject_reason(resp)}")
         return resp
 
+    def warm(self, token_id: str) -> None:
+        """Isi cache metadata SDK (tick size, neg-risk, fee) tanpa mengirim order."""
+        try:
+            self.client.create_market_order(
+                asset_id=token_id, side="BUY", amount=1.0, max_price=0.5
+            )
+        except PolymarketError:
+            pass
+
+    def keepalive(self) -> None:
+        """Request ringan agar koneksi HTTP SDK tidak ditutup saat idle (30s)."""
+        self.client.get_balance_allowance(asset_type="COLLATERAL")
+
     def open_order_ids(self) -> list[str]:
         page = self.client.list_open_orders()
         items = page.iter_items() if hasattr(page, "iter_items") else page
@@ -426,6 +439,18 @@ class LiveEngine(PaperEngine):
         self.limits = limits or broker.limits
         self.auto_redeem = auto_redeem
         self.risk: LiveRiskGroup | None = None  # guard gabungan antar strategi
+        self._warmed_slug: str | None = None
+
+    def warm_market(self, market) -> None:
+        """Pre-warm metadata order untuk kedua token market ini (sekali)."""
+        if market is None or market.slug == self._warmed_slug:
+            return
+        self._warmed_slug = market.slug
+        for token in market.token_ids:
+            self.broker.warm(token)
+
+    def keepalive(self) -> None:
+        self.broker.keepalive()
 
     def entry_stake(self, stake: float) -> float:
         """Stake live tidak boleh melebihi batas akun."""

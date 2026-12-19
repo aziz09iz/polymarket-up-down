@@ -210,6 +210,7 @@ class Bot:
         self._last_error_at = 0.0
         self._last_summary_day = ""
         self._last_reconcile = 0.0
+        self._last_keepalive = 0.0
         self.started_at = time.time()
 
     # -- logging -----------------------------------------------------------
@@ -239,12 +240,34 @@ class Bot:
             self._market_refreshed = now
             if self.market is not None:
                 self.odds.update_market(self.market)
+                for runtime in self._unique_runtimes():
+                    warm = getattr(runtime.engine, "warm_market", None)
+                    if warm is not None:
+                        try:
+                            warm(self.market)
+                        except Exception as exc:  # noqa: BLE001 - optimasi saja
+                            self.log("warm error:", exc)
                 if self.verbose:
                     left = int(self.market.end_ts - now)
                     self.log(f"market {slug} aktif={self.market.active} sisa={left}s")
         return self.market
 
     # -- reconcile berkala ------------------------------------------------
+    def maybe_keepalive(self) -> None:
+        """Jaga koneksi SDK tetap hangat (ditutup setelah 30s idle)."""
+        now = self.clock()
+        if now - self._last_keepalive < 20:
+            return
+        self._last_keepalive = now
+        for runtime in self._unique_runtimes():
+            fn = getattr(runtime.engine, "keepalive", None)
+            if fn is None:
+                continue
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 - optimasi saja
+                self.log("keepalive error:", exc)
+
     def maybe_reconcile(self) -> None:
         """Cek berkala shares on-chain vs ledger; alert kalau tidak cocok."""
         interval = self.cfg.live_reconcile_seconds
@@ -570,6 +593,7 @@ class Bot:
         self.handle_commands()
         self.settle_due()
         self.maybe_reconcile()
+        self.maybe_keepalive()
         self._retry_redeems()
         self.maybe_daily_summary()
 

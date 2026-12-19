@@ -45,6 +45,8 @@ class FakeClient:
         self.limit_orders = []
         self.cancelled = []
         self.open_orders = []
+        self.warmed = []
+        self.balance_calls = 0
         self.redeemed = []
         self.conditional = {}
 
@@ -61,7 +63,12 @@ class FakeClient:
     def list_open_orders(self):
         return self.open_orders
 
+    def create_market_order(self, **kw):
+        self.warmed.append(kw)
+        return SimpleNamespace(ok=True)
+
     def get_balance_allowance(self, asset_type, asset_id=None):
+        self.balance_calls += 1
         if asset_type == "COLLATERAL":
             return SimpleNamespace(balance=self.balance, allowances=self.allowances)
         return SimpleNamespace(balance=self.conditional.get(asset_id, 0), allowances={})
@@ -467,6 +474,20 @@ class TestLiveEngine(unittest.TestCase):
         with self.assertRaises(LiveNoFill):
             engine.open_position("m1", "Up", 0.55, 5.0, max_price=0.60)
         self.assertEqual(engine.position_for("m1")["status"], "FAILED")
+
+    def test_warm_market_signs_once_per_market(self):
+        client = FakeClient()
+        _c, engine = self.make(client=client)
+        market = Market(slug="m1", token_ids=["11", "22"], outcomes=["Up", "Down"])
+        engine.warm_market(market)
+        engine.warm_market(market)
+        self.assertEqual(len(client.warmed), 2)  # sekali per token
+
+    def test_keepalive_reads_balance(self):
+        client = FakeClient()
+        _c, engine = self.make(client=client)
+        engine.keepalive()
+        self.assertEqual(client.balance_calls, 1)
 
     def test_unverified_fill_keeps_row_for_reconcile(self):
         client = FakeClient(
