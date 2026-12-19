@@ -20,17 +20,18 @@ class TestRecorder(unittest.TestCase):
         self.assertNotIn(0.15, [p for p, _s in levels])
 
     def test_book_row(self):
-        row = book_row(1, "slug", "token", {0.4: 1.0}, {0.5: 2.0}, 0.01)
-        self.assertEqual(row[3], 0.4)  # best bid
-        self.assertEqual(row[4], 0.5)  # best ask
-        self.assertEqual(row[5], 0.01)
-        self.assertEqual(json.loads(row[8]), [[0.4, 1.0]])
-        self.assertEqual(json.loads(row[9]), [[0.5, 2.0]])
+        row = book_row(1, "slug", "token", {0.4: 1.0}, {0.5: 2.0}, 0.01, "Up")
+        self.assertEqual(row[3], "Up")
+        self.assertEqual(row[4], 0.4)  # best bid
+        self.assertEqual(row[5], 0.5)  # best ask
+        self.assertEqual(row[6], 0.01)
+        self.assertEqual(json.loads(row[9]), [[0.4, 1.0]])
+        self.assertEqual(json.loads(row[10]), [[0.5, 2.0]])
 
     def test_book_row_empty(self):
         row = book_row(1, "slug", "token", {}, {}, None)
-        self.assertIsNone(row[3])
         self.assertIsNone(row[4])
+        self.assertIsNone(row[5])
 
 
 if __name__ == "__main__":

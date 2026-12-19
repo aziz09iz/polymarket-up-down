@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS books (
     ts       INTEGER NOT NULL,
     slug     TEXT NOT NULL,
     token    TEXT NOT NULL,
+    side     TEXT,
     best_bid REAL,
     best_ask REAL,
     tick     REAL,
@@ -66,11 +67,12 @@ def book_row(
     bids: dict[float, float],
     asks: dict[float, float],
     tick: float | None,
+    side: str | None = None,
 ) -> tuple:
     best_bid = max(bids) if bids else None
     best_ask = min(asks) if asks else None
     return (
-        ts, slug, token, best_bid, best_ask, tick, len(bids), len(asks),
+        ts, slug, token, side, best_bid, best_ask, tick, len(bids), len(asks),
         json.dumps(compact(bids, reverse=True)), json.dumps(compact(asks)),
     )
 
@@ -121,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     conn = sqlite3.connect(args.db)
     conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
     conn.executescript(SCHEMA)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(books)")]
+    if "side" not in cols:  # DB lama sebelum kolom side
+        conn.execute("ALTER TABLE books ADD COLUMN side TEXT")
     conn.commit()
 
     stop = threading.Event()
@@ -177,14 +182,15 @@ def main(argv: list[str] | None = None) -> int:
             if market is not None and odds.stream is not None:
                 ts = int(now)
                 written = False
+                sides = dict(zip(market.token_ids, market.outcomes))
                 for token in market.token_ids:
                     snap = odds.stream.snapshot(token)
                     if snap is None:
                         continue
                     bids, asks, tick = snap
                     conn.execute(
-                        "INSERT OR REPLACE INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        book_row(ts, slug, token, bids, asks, tick),
+                        "INSERT OR REPLACE INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        book_row(ts, slug, token, bids, asks, tick, sides.get(token)),
                     )
                     written = True
                 if written:
