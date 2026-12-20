@@ -205,7 +205,7 @@ def replay(candles, books, resolved, variants, stake: float = 10.0,
             shares = stake / d.ask
             results[v.name]["trades"].append(
                 (slug, d.side, d.ask, won, shares - stake if won else -stake,
-                 stake * fee * (1 - d.ask))
+                 stake * fee * (1 - d.ask), close_ts)
             )
             done[v.name].add(slug)
     return results
