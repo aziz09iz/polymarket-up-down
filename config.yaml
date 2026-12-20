@@ -16,30 +16,13 @@ paper:
 
 # Satu akun paper per strategi. Kosong = tidak ada strategi yang dijalankan.
 strategies:
-  # Terbaik dari replay ask-nyata 1 hari (paper saja, tidak pernah live).
-  - name: EMA5/10 cross nolim
-    mode: ema-cross
-    period: 10
-    mult: 2.0
-    max_price: 1.01
-    paper_only: true
-    enabled: true
-  # Entry hanya di 40% terakhir window 5m (replay ask-nyata).
-  - name: MACD20 akhir 0.6-1.0
+  # ROI tertinggi di replay book recorder (t-stat masih < 1, jadi ini
+  # pengumpul data - bukan bukti edge). Strategi lain yang rugi dihapus.
+  - name: MACD20 cross 60c
     mode: macd-cross
     period: 20
     mult: 2.0
-    max_price: 1.01
-    entry_min_frac: 0.6
-    entry_max_frac: 1.0
-    paper_only: true
-    enabled: true
-  # Konsisten positif di scan mid maupun replay ask-nyata.
-  - name: Donchian10 nolim
-    mode: donchian-break
-    period: 10
-    mult: 2.0
-    max_price: 1.01
+    max_price: 0.60
     paper_only: true
     enabled: true
 
