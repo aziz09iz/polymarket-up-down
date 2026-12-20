@@ -25,6 +25,14 @@ strategies:
     max_price: 0.60
     paper_only: true
     enabled: true
+  # t-stat tertinggi di validasi book recorder (masih < 2, pengumpul data).
+  - name: Squeeze20 break nolim
+    mode: squeeze-break
+    period: 20
+    mult: 2.0
+    max_price: 1.01
+    paper_only: true
+    enabled: true
 
 trading:
   entry_cutoff_seconds: 30
