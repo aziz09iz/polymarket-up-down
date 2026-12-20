@@ -12,6 +12,7 @@ Jalankan::
 import argparse
 import math
 import sqlite3
+import time
 
 from .backtest import (
     DEFAULT_VARIANTS,
@@ -65,6 +66,15 @@ def evaluate_variant(trades, stake: float = STAKE, midpoint: int | None = None) 
     return stats
 
 
+def daily_roi(trades, stake: float = STAKE) -> dict[str, float]:
+    """ROI per hari UTC (rata-rata PnL net per trade / stake)."""
+    per_day: dict[str, list[float]] = {}
+    for trade in trades:
+        day = time.strftime("%Y-%m-%d", time.gmtime(trade[6]))
+        per_day.setdefault(day, []).append(trade[4] - trade[5])
+    return {day: sum(v) / len(v) / stake * 100 for day, v in per_day.items()}
+
+
 def all_variants() -> list:
     variants = []
     for group in (
@@ -82,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=STAKE)
     parser.add_argument("--min-n", type=int, default=50)
     parser.add_argument("--top", type=int, default=20)
+    parser.add_argument("--daily", action="store_true", help="tampilkan ROI per hari UTC")
     args = parser.parse_args(argv)
 
     conn = sqlite3.connect(args.db)
@@ -121,6 +132,13 @@ def main(argv: list[str] | None = None) -> int:
             f"{name[:36]:36s}{s['n']:5d}{s['roi']:+6.1f}%{s['t']:+6.2f}"
             f"{s['ci_low']:+7.1f}%{a}{b}"
         )
+
+    if args.daily:
+        print("\n== ROI per hari (varian teratas) ==")
+        for name, _stats in rows[: args.top]:
+            per_day = daily_roi(results[name]["trades"], args.stake)
+            days = " · ".join(f"{day}: {roi:+.1f}%" for day, roi in sorted(per_day.items()))
+            print(f"{name[:36]:36s} {days}")
 
     hits = [r for r in rows if r[1]["roi"] >= TARGET_ROI and r[1]["t"] >= TARGET_T]
     print(f"\nMemenuhi target ROI ≥{TARGET_ROI:g}% dan t ≥{TARGET_T:g}: {len(hits)}")

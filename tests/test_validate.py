@@ -2,7 +2,7 @@
 
 import unittest
 
-from btc_updown.validate import evaluate_variant, trade_stats
+from btc_updown.validate import daily_roi, evaluate_variant, trade_stats
 
 
 class TestTradeStats(unittest.TestCase):
@@ -31,6 +31,20 @@ class TestTradeStats(unittest.TestCase):
         stats = evaluate_variant(trades, 10.0, midpoint=250)
         self.assertAlmostEqual(stats["half_a"], 100.0)
         self.assertAlmostEqual(stats["half_b"], -100.0)
+
+
+    def test_daily_roi_splits_by_day(self):
+        day = 86400
+        base = 5 * day
+        trades = [
+            ("m", "Up", 0.5, True, 5.0, 0.0, base + 10),
+            ("m", "Up", 0.5, False, -5.0, 0.0, base + 20),
+            ("m", "Up", 0.5, False, -5.0, 0.0, base + day + 10),
+        ]
+        out = daily_roi(trades, stake=10.0)
+        self.assertEqual(len(out), 2)
+        self.assertAlmostEqual(out["1970-01-06"], 0.0)
+        self.assertAlmostEqual(out["1970-01-07"], -50.0)
 
 
 if __name__ == "__main__":
