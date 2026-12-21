@@ -80,6 +80,12 @@ def spec_label(spec: StrategySpec) -> str:
     if spec.mode in RSI_MODES:
         tag = "momentum" if spec.mode == "rsi-momentum" else "reversal"
         return f"RSI{spec.rsi_period} {tag} {limit}"
+    if spec.mode == "macd-rsi":
+        return f"MACD+RSI{spec.rsi_period} {limit}"
+    if spec.mode == "macd-stoch":
+        return f"MACD+Stoch{spec.rsi_period} {limit}"
+    if spec.mode == "macd-zero":
+        return f"MACD{spec.period} zero {limit}"
     if spec.mode == "squeeze-break":
         return f"Squeeze{spec.period} break {limit}"
     if spec.mode == "vwap-trend":

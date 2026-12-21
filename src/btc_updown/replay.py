@@ -26,6 +26,7 @@ from .backtest import (
     fetch_btc_candles,
     frontier_variants,
     indicator_variants,
+    macd_filter_variants,
     research_variants,
     rsi_bb_variants,
     rsi_variants,
@@ -223,8 +224,12 @@ def summarize(results: dict[str, dict], stake: float = 10.0) -> list[tuple]:
         pnl = sum(t[4] for t in trades)
         fee = sum(t[5] for t in trades)
         staked = stake * n
+        net = [x[4] - x[5] for x in trades]
+        gross_win = sum(x for x in net if x > 0)
+        gross_loss = -sum(x for x in net if x < 0)
+        pf = gross_win / gross_loss if gross_loss else float("inf")
         rows.append((name, n, wins / n * 100, odds, pnl, pnl - fee,
-                     (pnl - fee) / staked * 100, res["skip_price"], res["skip_depth"]))
+                     (pnl - fee) / staked * 100, pf, res["skip_price"], res["skip_depth"]))
     rows.sort(key=lambda r: -r[5])
     return rows
 
@@ -253,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
 
     all_variants = (
         DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
-        + research_variants() + indicator_variants() + timing_variants() + creative_variants() + frontier_variants() + extreme_variants()
+        + research_variants() + indicator_variants() + timing_variants() + creative_variants() + frontier_variants() + macd_filter_variants() + extreme_variants()
     )
     variants = [v for v in all_variants if v.mode in MODES]
     if args.only:
@@ -263,14 +268,15 @@ def main(argv: list[str] | None = None) -> int:
 
     hdr = (
         f"{'variant':38s}{'N':>5s}{'win%':>6s}{'ask':>6s}{'PnL':>9s}"
-        f"{'net':>9s}{'ROI':>7s}{'skipP':>6s}{'skipD':>6s}"
+        f"{'net':>9s}{'ROI':>7s}{'PF':>6s}{'skipP':>6s}{'skipD':>6s}"
     )
     print("\n" + hdr)
     print("-" * len(hdr))
-    for name, n, win, odds, pnl, net, roi, skipp, skipd in summarize(results, args.stake):
+    for name, n, win, odds, pnl, net, roi, pf, skipp, skipd in summarize(results, args.stake):
+        pf_text = "inf" if pf == float("inf") else f"{pf:.2f}"
         print(
             f"{name[:38]:38s}{n:5d}{win:5.1f}%{odds:6.3f}{pnl:+9.2f}{net:+9.2f}"
-            f"{roi:+6.1f}%{skipp:6d}{skipd:6d}"
+            f"{roi:+6.1f}%{pf_text:>6s}{skipp:6d}{skipd:6d}"
         )
     return 0
 

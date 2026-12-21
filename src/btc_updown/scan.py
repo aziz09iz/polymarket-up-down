@@ -22,6 +22,7 @@ from .backtest import (
     frontier_variants,
     indicator_variants,
     load_data,
+    macd_filter_variants,
     research_variants,
     rsi_bb_variants,
     rsi_variants,
@@ -44,11 +45,12 @@ def preset_variants(name: str = "all"):
         "timing": timing_variants(),
         "creative": creative_variants(),
         "frontier": frontier_variants(),
+        "macdfilter": macd_filter_variants(),
         "edge": edge_variants(),
     }
     if name == "all":
         out = []
-        for key in ("default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "edge"):
+        for key in ("default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "macdfilter", "edge"):
             out += table[key]
         return out + [BASELINE_VARIANT]
     return table[name] + [BASELINE_VARIANT]
@@ -102,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--preset",
         default="all",
-        choices=["all", "default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "edge"],
+        choices=["all", "default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "macdfilter", "edge"],
     )
     parser.add_argument("--cache", default="data/btc_cache.json")
     parser.add_argument("--min-trades", type=int, default=5, help="minimum trade per periode")

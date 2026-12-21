@@ -219,6 +219,18 @@ def indicator_variants() -> list[Variant]:
     return out
 
 
+def macd_filter_variants() -> list[Variant]:
+    """Tingkatkan win rate/PF MACD20 dengan filter konfirmasi."""
+    out = []
+    for mp in (0.60, 1.01):
+        tag = "60c" if mp < 1 else "nolim"
+        out.append(Variant(f"MACD20 zero {tag}", 20, 2.0, "macd-zero", mp))
+        for rsi_period in (5, 14):
+            out.append(Variant(f"MACD20+RSI{rsi_period} {tag}", 20, 2.0, "macd-rsi", mp, 50, 50, rsi_period))
+            out.append(Variant(f"MACD20+Stoch{rsi_period} {tag}", 20, 2.0, "macd-stoch", mp, 50, 50, rsi_period))
+    return out
+
+
 def frontier_variants() -> list[Variant]:
     """Indikator baru: Donchian, Keltner (ATR), ADX/DMI, OBV."""
     out = []
@@ -393,6 +405,28 @@ def iter_candidates(
                 continue
             side = raw if variant.mode == "rsi-reversal" else (DOWN if raw == UP else UP)
             yield slug, candle, side, None
+            continue
+
+        if variant.mode in ("macd-rsi", "macd-stoch", "macd-zero"):
+            mv = macd(closes[: i + 1], max(2, variant.period // 2), variant.period,
+                      max(2, variant.period // 4))
+            if mv is None:
+                continue
+            hist = mv[2]
+            if variant.mode == "macd-zero":
+                yield slug, candle, (UP if mv[0] > 0 else DOWN), None
+                continue
+            if variant.mode == "macd-rsi":
+                confirm = rsi(closes[: i + 1], variant.rsi_period)
+            else:
+                sv = stochastic(highs[: i + 1], lows[: i + 1], closes[: i + 1], variant.rsi_period)
+                confirm = sv[0] if sv is not None else None
+            if confirm is None:
+                continue
+            if hist > 0 and confirm >= variant.high:
+                yield slug, candle, UP, None
+            elif hist < 0 and confirm <= variant.low:
+                yield slug, candle, DOWN, None
             continue
 
         if variant.mode == "squeeze-break":
@@ -1082,7 +1116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--sleep", type=float, default=0.15, help="jeda antar request ke CLOB/Gamma")
     parser.add_argument("--max-markets", type=int, default=0, help="batasi jumlah market (0 = semua)")
-    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "edge", "all"], default="default",
+    parser.add_argument("--preset", choices=["default", "rsi", "rsi-bb", "extra", "research", "indicator", "timing", "creative", "frontier", "macdfilter", "edge", "all"], default="default",
                         help="set varian: default, rsi, rsi-bb, extra (EMA/ROC), research (volume/width), indicator (Stoch/MACD/Williams/CCI), edge (z-score), all")
     parser.add_argument("--csv", default="", help="simpan daftar trade ke CSV")
     parser.add_argument("--cache", default="", help="file cache data market (JSON) agar iterasi cepat")
@@ -1110,10 +1144,12 @@ def main(argv: list[str] | None = None) -> int:
         "timing": timing_variants(),
         "creative": creative_variants(),
         "frontier": frontier_variants(),
+        "macdfilter": macd_filter_variants(),
         "edge": edge_variants(),
         "all": DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
         + research_variants() + indicator_variants() + timing_variants()
-        + creative_variants() + frontier_variants() + edge_variants(),
+        + creative_variants() + frontier_variants() + macd_filter_variants()
+        + edge_variants(),
     }[args.preset]
     variants = list(variants)
     if not args.no_baseline and not any(v.mode == "always-up" for v in variants):

@@ -65,6 +65,7 @@ MODES = (
     "donchian-break", "keltner-break", "adx-trend", "obv-trend",
     "mfi-momentum", "mfi-reversal", "cmf-trend", "fisher-cross",
     "squeeze-break", "vwap-trend", "longshot-buy", "favorite-buy",
+    "macd-rsi", "macd-stoch", "macd-zero",
 )
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
@@ -241,6 +242,34 @@ def evaluate(
             return Decision("none", close=close, reason=f"CCI {value:.1f} netral")
         decision = _apply_odds(side, ask_for, max_entry_price, base)
         return replace(decision, reason=f"CCI {value:.1f} · {decision.reason}")
+
+    if mode in ("macd-rsi", "macd-stoch", "macd-zero"):
+        mv = macd(closes, max(2, period // 2), period, max(2, period // 4))
+        if mv is None:
+            return Decision("none", reason="butuh candle lebih banyak untuk MACD", **base)
+        _line, _sig, hist = mv
+        if mode == "macd-zero":
+            side = UP if mv[0] > 0 else DOWN
+        else:
+            confirm = (
+                rsi(closes, rsi_period) if mode == "macd-rsi"
+                else stochastic(highs, lows, closes, rsi_period)[0]
+                if stochastic(highs, lows, closes, rsi_period) is not None else None
+            )
+            if confirm is None:
+                return Decision("none", reason="konfirmasi belum siap", **base)
+            if mode == "macd-rsi":
+                ok_up, ok_down = confirm >= high, confirm <= low
+            else:
+                ok_up, ok_down = confirm >= high, confirm <= low
+            if hist > 0 and ok_up:
+                side = UP
+            elif hist < 0 and ok_down:
+                side = DOWN
+            else:
+                return Decision("none", reason=f"MACD {hist:+.3f} tanpa konfirmasi", **base)
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        return replace(decision, reason=f"MACD hist {hist:+.3f} · {decision.reason}")
 
     if mode == "squeeze-break":
         bands = bollinger(closes, period, mult)
