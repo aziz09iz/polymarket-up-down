@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-n", type=int, default=50)
     parser.add_argument("--top", type=int, default=20)
     parser.add_argument("--daily", action="store_true", help="tampilkan ROI per hari UTC")
+    parser.add_argument("--only", default="", help="filter nama varian (dipisah koma)")
     args = parser.parse_args(argv)
 
     conn = sqlite3.connect(args.db)
@@ -108,7 +109,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     candles = fetch_btc_candles(first - 3600, last)
-    results = replay(candles, books, resolved, all_variants(), stake=args.stake)
+    variants = all_variants()
+    if args.only:
+        keys = [k.strip().lower() for k in args.only.split(",") if k.strip()]
+        variants = [v for v in variants if any(k in v.name.lower() for k in keys)]
+    results = replay(candles, books, resolved, variants, stake=args.stake)
     midpoint = (first + last) // 2
 
     rows = []

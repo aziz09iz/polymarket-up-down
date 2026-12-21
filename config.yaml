@@ -16,21 +16,34 @@ paper:
 
 # Satu akun paper per strategi. Kosong = tidak ada strategi yang dijalankan.
 strategies:
-  # ROI tertinggi di replay book recorder (t-stat masih < 1, jadi ini
-  # pengumpul data - bukan bukti edge). Strategi lain yang rugi dihapus.
-  - name: MACD20 cross 60c
-    mode: macd-cross
+  # Terbaik di validasi book recorder: ROI +11.3%, t=3.15, CI-low +4.3%.
+  - name: BB-RSI confirm RSI14 nolim
+    mode: bb-rsi-confirm
     period: 20
     mult: 2.0
-    max_price: 0.60
+    max_price: 1.01
+    low: 30
+    high: 70
+    rsi_period: 14
     paper_only: true
     enabled: true
-  # t-stat tertinggi di validasi book recorder (masih < 2, pengumpul data).
+  # Peringkat 2: ROI +7.2%, t=1.97.
   - name: Squeeze20 break nolim
     mode: squeeze-break
     period: 20
     mult: 2.0
     max_price: 1.01
+    paper_only: true
+    enabled: true
+  # Varian RSI murni terbaik (t=-0.10) - pembanding, bukan kandidat.
+  - name: RSI7 mom 60c
+    mode: rsi-momentum
+    period: 7
+    mult: 2.0
+    max_price: 0.60
+    low: 30
+    high: 70
+    rsi_period: 7
     paper_only: true
     enabled: true
 
