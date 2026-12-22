@@ -2,7 +2,7 @@
 
 import unittest
 
-from btc_updown.models import DOWN, UP
+from btc_updown.models import DOWN, UP, Candle
 from btc_updown.strategy import DEFAULT_STRATEGIES, evaluate, parse_strategies
 
 FLAT = [100.0] * 19
@@ -10,6 +10,30 @@ FLAT = [100.0] * 19
 
 def odds(mapping):
     return lambda side: mapping.get(side)
+
+
+def hammer_candles_1m():
+    """15 candle 1m = 3 bucket 5m: datar, bearish, lalu hammer."""
+    out = [Candle(60 * i, 100.0, 100.0, 100.0, 100.0) for i in range(5)]
+    bearish = [
+        (100.0, 101.0, 99.5, 99.8),
+        (99.8, 100.0, 99.3, 99.6),
+        (99.6, 99.9, 99.2, 99.4),
+        (99.4, 99.7, 99.0, 99.2),
+        (99.2, 99.5, 98.5, 99.0),
+    ]
+    for i, (o, h, lo, c) in enumerate(bearish):
+        out.append(Candle(300 + 60 * i, o, h, lo, c))
+    hammer = [
+        (99.2, 99.5, 99.0, 99.3),
+        (99.3, 99.6, 99.1, 99.5),
+        (99.5, 99.7, 99.2, 99.4),
+        (99.4, 99.6, 98.8, 99.3),
+        (99.3, 99.7, 97.0, 99.7),
+    ]
+    for i, (o, h, lo, c) in enumerate(hammer):
+        out.append(Candle(600 + 60 * i, o, h, lo, c))
+    return out
 
 
 class TestStrategy(unittest.TestCase):
@@ -238,6 +262,64 @@ class TestNewIndicatorModes(unittest.TestCase):
             "cci-rev", 30, 70, 14, [100.0] * 20 + [50.0], [100.0] * 20 + [50.0],
         )
         self.assertEqual((d.action, d.side), ("enter", UP))
+
+
+class TestCandlePatternMode(unittest.TestCase):
+    def setUp(self):
+        self.candles = hammer_candles_1m()
+
+    def evaluate_pattern(self, candles=None, **kwargs):
+        candles = candles if candles is not None else self.candles
+        params = dict(
+            closes=[c.close for c in candles],
+            ask_for=odds({"Up": 0.55, "Down": 0.47}),
+            max_entry_price=0.60,
+            mode="candle-pattern",
+            highs=[c.high for c in candles],
+            lows=[c.low for c in candles],
+            volumes=[c.volume for c in candles],
+            opens=[c.open for c in candles],
+            timestamps=[c.ts for c in candles],
+            pattern="hammer",
+        )
+        params.update(kwargs)
+        return evaluate(**params)
+
+    def test_hammer_enters_up(self):
+        d = self.evaluate_pattern()
+        self.assertEqual(d.action, "enter")
+        self.assertEqual(d.side, UP)
+        self.assertAlmostEqual(d.ask, 0.55)
+        self.assertIn("pola hammer", d.reason)
+
+    def test_reverse_flips_to_down(self):
+        d = self.evaluate_pattern(reverse=True)
+        self.assertEqual((d.action, d.side), ("enter", DOWN))
+        self.assertIn("lawan", d.reason)
+
+    def test_other_pattern_does_not_match(self):
+        d = self.evaluate_pattern(pattern="shooting_star")
+        self.assertEqual(d.action, "none")
+        self.assertIn("tidak cocok", d.reason)
+
+    def test_incomplete_5m_window_is_ignored(self):
+        # Candle terakhir 780 -> belum di batas 5 menit
+        d = self.evaluate_pattern(candles=self.candles[:-1])
+        self.assertEqual(d.action, "none")
+        self.assertIn("belum lengkap", d.reason)
+
+    def test_unknown_pattern_and_missing_ohlc(self):
+        self.assertIn("tidak dikenal", self.evaluate_pattern(pattern="aneh").reason)
+        d = self.evaluate_pattern(opens=None)
+        self.assertEqual(d.action, "none")
+        self.assertIn("butuh data open", d.reason)
+        d = self.evaluate_pattern(timestamps=None)
+        self.assertEqual(d.action, "none")
+
+    def test_max_price_blocks(self):
+        d = self.evaluate_pattern(ask_for=odds({"Up": 0.61, "Down": 0.40}))
+        self.assertEqual(d.action, "skip")
+        self.assertIn("> batas", d.reason)
 
 
 if __name__ == "__main__":

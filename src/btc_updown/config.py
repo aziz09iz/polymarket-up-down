@@ -130,6 +130,8 @@ def parse_strategy_dict(item: dict) -> StrategySpec:
         paper_only=_as_bool(item.get("paper_only"), False),
         entry_min_frac=_float(item.get("entry_min_frac"), 0.0),
         entry_max_frac=_float(item.get("entry_max_frac"), 1.0),
+        pattern=str(item.get("pattern") or ""),
+        reverse=_as_bool(item.get("reverse"), False),
     )
 
 

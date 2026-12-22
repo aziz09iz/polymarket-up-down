@@ -139,6 +139,25 @@ class TestConfigYaml(unittest.TestCase):
         self.assertEqual([s.name for s in select_specs(cfg, live=True)], ["A"])
         self.assertEqual([s.name for s in select_specs(cfg, live=False)], ["A", "B"])
 
+    def test_candle_pattern_fields(self):
+        path = Path(self.tmp.name) / "pattern.yaml"
+        path.write_text(
+            "strategies:\n"
+            "  - name: Hammer Up\n"
+            "    mode: candle-pattern\n"
+            "    pattern: hammer\n"
+            "    max_price: 0.60\n"
+            "    paper_only: true\n"
+            "  - name: ThreeOutside Rev\n"
+            "    mode: candle-pattern\n"
+            "    pattern: three_outside_down\n"
+            "    reverse: true\n"
+        )
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        a, b = cfg.strategy_specs
+        self.assertEqual((a.mode, a.pattern, a.reverse, a.max_price), ("candle-pattern", "hammer", False, 0.60))
+        self.assertEqual((b.pattern, b.reverse), ("three_outside_down", True))
+
     def test_update_env_value_updates_and_appends(self):
         from btc_updown.config import update_env_value
 

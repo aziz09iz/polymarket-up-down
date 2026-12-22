@@ -47,6 +47,72 @@ strategies:
     paper_only: true
     enabled: true
 
+  # --- Kandidat pola candlestick (paper, riset 22 Des 2026) ---
+  # Pola dihitung dari candle 5m (agregasi 1m Binance) yang berakhir tepat
+  # saat market mulai. Semua paper_only dan dibatasi ask <= 0.60 karena
+  # bucket ask >= 0.60 di book recorder ROI -9.6% (t=-2.17) dan bucket
+  # 0.30-0.60 jauh lebih baik. Belum ada yang tervalidasi signifikan di
+  # book (3 hari); ini uji forward sambil menunggu data recorder bertambah.
+  # Hammer Up: 9y open/close +1.17pp (z=+4.02), 3y TWAP proxy +7.69pp (z=+15.11).
+  - name: Hammer Up 60c
+    mode: candle-pattern
+    pattern: hammer
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Shooting Star Down: 9y +1.44pp (z=+4.75), 3y TWAP proxy +9.07pp (z=+17.11).
+  - name: ShootingStar Down 60c
+    mode: candle-pattern
+    pattern: shooting_star
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Gravestone Doji Down: 9y +1.19pp (z=+2.50), 3y TWAP proxy +8.96pp (z=+10.84).
+  - name: Gravestone Down 60c
+    mode: candle-pattern
+    pattern: gravestone_doji
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Dragonfly Doji Up: 9y +0.93pp (z=+1.98), 3y TWAP proxy +8.22pp (z=+10.20).
+  - name: Dragonfly Up 60c
+    mode: candle-pattern
+    pattern: dragonfly_doji
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Bullish Harami Up: 9y +0.65pp (z=+3.89), 3y TWAP proxy +2.66pp (z=+9.39).
+  - name: BullHarami Up 60c
+    mode: candle-pattern
+    pattern: bullish_harami
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Bearish Harami Down: 9y +0.65pp (z=+3.86), 3y TWAP proxy +2.76pp (z=+9.64).
+  - name: BearHarami Down 60c
+    mode: candle-pattern
+    pattern: bearish_harami
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Dark Cloud Cover Down: 9y +0.60pp (z=+2.28), 3y TWAP proxy +4.38pp (z=+9.58).
+  - name: DarkCloud Down 60c
+    mode: candle-pattern
+    pattern: dark_cloud_cover
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+  # Kandidat mean reversion: beli Up setelah three_outside_down (nominal Down).
+  # Book 3 hari: N=33 WR 72.7% ROI +39.4% t=+2.45 tapi TWAP proxy 3y 48.4%
+  # dan belum lolos koreksi multiple-testing -> khusus uji forward.
+  - name: ThreeOutsideDown Rev 60c
+    mode: candle-pattern
+    pattern: three_outside_down
+    reverse: true
+    max_price: 0.60
+    paper_only: true
+    enabled: true
+
 trading:
   entry_cutoff_seconds: 30
   settle_fallback_seconds: 600

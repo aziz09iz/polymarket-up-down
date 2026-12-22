@@ -599,6 +599,74 @@ class TestBotFlow(unittest.TestCase):
             "RSI5 momentum", spec_label(StrategySpec("x", 5, 2.0, "rsi-momentum", 0.60, 30, 70, 5))
         )
         self.assertIn("BB+RSI confirm", spec_label(StrategySpec("z", 20, 2.0, "bb-rsi-confirm", 1.01, 30, 70, 5)))
+        self.assertIn(
+            "Pola hammer",
+            spec_label(StrategySpec("a", 20, 2.0, "candle-pattern", 0.60, pattern="hammer")),
+        )
+        self.assertIn(
+            "lawan",
+            spec_label(
+                StrategySpec(
+                    "b", 20, 2.0, "candle-pattern", 0.60,
+                    pattern="three_outside_down", reverse=True,
+                )
+            ),
+        )
+
+    def test_candle_pattern_entry(self):
+        start = (int(time.time()) // 300) * 300
+        candles = [Candle(start - 900 + 60 * i, 100.0, 100.0, 100.0, 100.0) for i in range(5)]
+        bearish = [
+            (100.0, 101.0, 99.5, 99.8),
+            (99.8, 100.0, 99.3, 99.6),
+            (99.6, 99.9, 99.2, 99.4),
+            (99.4, 99.7, 99.0, 99.2),
+            (99.2, 99.5, 98.5, 99.0),
+        ]
+        for i, (o, h, lo, c) in enumerate(bearish):
+            candles.append(Candle(start - 600 + 60 * i, o, h, lo, c))
+        hammer = [
+            (99.2, 99.5, 99.0, 99.3),
+            (99.3, 99.6, 99.1, 99.5),
+            (99.5, 99.7, 99.2, 99.4),
+            (99.4, 99.6, 98.8, 99.3),
+            (99.3, 99.7, 97.0, 99.7),
+        ]
+        for i, (o, h, lo, c) in enumerate(hammer):
+            candles.append(Candle(start - 300 + 60 * i, o, h, lo, c))
+
+        class PatternFeed:
+            websocket_active = False
+
+            def get_candles(self, limit=120):
+                return candles
+
+            def closed_candles(self, limit=120):
+                return candles
+
+            def stop(self):
+                pass
+
+        market = make_market(
+            slug=f"btc-updown-5m-{start}", start_ts=start, end_ts=start + 600
+        )
+        spec = StrategySpec("Hammer", 20, 2.0, "candle-pattern", 0.60, pattern="hammer")
+        runtime = StrategyRuntime(spec, PaperEngine(":memory:", 1000.0, account="Hammer"))
+        tg = QuietTelegram()
+        bot = Bot(
+            Config(),
+            feed=PatternFeed(),
+            tg=tg,
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.47}),
+            verbose=False,
+        )
+        bot.tick()
+        pos = runtime.engine.position_for(market.slug)
+        self.assertIsNotNone(pos)
+        self.assertEqual(pos["side"], "Up")
+        self.assertAlmostEqual(pos["odds"], 0.55)
 
     def test_commands_help_lists_everything(self):
         market = make_market()

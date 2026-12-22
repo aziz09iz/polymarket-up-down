@@ -123,6 +123,11 @@ def spec_label(spec: StrategySpec) -> str:
         return f"Williams %R rev {limit}"
     if spec.mode == "cci-rev":
         return f"CCI rev {limit}"
+    if spec.mode == "candle-pattern":
+        label = (spec.pattern or "?").replace("_", " ")
+        if spec.reverse:
+            label += " lawan"
+        return f"Pola {label} {limit}"
     if spec.mode in COMBINED_MODES:
         tag = {
             "bb-rsi-confirm": "BB+RSI confirm",
@@ -652,9 +657,11 @@ class Bot:
 
         candles = self.feed.closed_candles(self.cfg.candle_limit)
         closes = [c.close for c in candles]
+        opens = [c.open for c in candles]
         highs = [c.high for c in candles]
         lows = [c.low for c in candles]
         volumes = [c.volume for c in candles]
+        timestamps = [c.ts for c in candles]
         ask_cache: dict[str, tuple[float | None, str]] = {}
 
         def ask_for(side: str):
@@ -686,6 +693,8 @@ class Bot:
                 runtime.spec.period, runtime.spec.mult, runtime.spec.mode,
                 runtime.spec.low, runtime.spec.high, runtime.spec.rsi_period,
                 highs, lows, volumes,
+                opens=opens, timestamps=timestamps,
+                pattern=runtime.spec.pattern, reverse=runtime.spec.reverse,
             )
             if self.verbose:
                 self.log(

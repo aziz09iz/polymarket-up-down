@@ -1,8 +1,9 @@
-"""Aturan entry: sinyal Bollinger / arah candle + filter odds maksimum."""
+"""Aturan entry: sinyal Bollinger / arah candle / pola candlestick + filter odds maksimum."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from .candle_patterns import PATTERNS, candles_5m_from_1m
 from .indicators import (
     adx,
     atr,
@@ -53,6 +54,10 @@ class StrategySpec:
     # Filter waktu entry: fraksi window market yang sudah berjalan (0..1).
     entry_min_frac: float = 0.0
     entry_max_frac: float = 1.0
+    # Mode "candle-pattern": nama pola di candle_patterns.PATTERNS dan opsi
+    # membalik sisi (uji mean reversion).
+    pattern: str = ""
+    reverse: bool = False
 
 
 MODES = (
@@ -66,6 +71,7 @@ MODES = (
     "mfi-momentum", "mfi-reversal", "cmf-trend", "fisher-cross",
     "squeeze-break", "vwap-trend", "longshot-buy", "favorite-buy",
     "macd-rsi", "macd-stoch", "macd-zero",
+    "candle-pattern",
 )
 ALWAYS_MODES = {"always-up", "always-down", "follow", "fade"}
 RSI_MODES = {"rsi-reversal", "rsi-momentum"}
@@ -138,6 +144,10 @@ def evaluate(
     highs=None,
     lows=None,
     volumes=None,
+    opens=None,
+    timestamps=None,
+    pattern: str = "",
+    reverse: bool = False,
 ) -> Decision:
     """Evaluasi candle 1m yang sudah closed.
 
@@ -157,6 +167,8 @@ def evaluate(
     highs = list(highs) if highs is not None else closes
     lows = list(lows) if lows is not None else closes
     volumes = list(volumes) if volumes is not None else []
+    opens = list(opens) if opens is not None else None
+    timestamps = list(timestamps) if timestamps is not None else None
 
     close = closes[-1]
     bands = bollinger(closes, period, mult)
@@ -166,6 +178,26 @@ def evaluate(
         upper=bands[1] if bands else None,
         lower=bands[2] if bands else None,
     )
+
+    if mode == "candle-pattern":
+        pat = PATTERNS.get(pattern)
+        if pat is None:
+            return Decision("none", reason=f"pola tidak dikenal: {pattern!r}", **base)
+        if opens is None or timestamps is None:
+            return Decision("none", reason="butuh data open & timestamp candle 1m", **base)
+        candles_5m = candles_5m_from_1m(
+            timestamps, opens, highs, lows, closes, volumes, count=pat.lookback
+        )
+        if candles_5m is None:
+            return Decision("none", reason="candle 5m belum lengkap / belum di batas 5 menit", **base)
+        if not pat.check(tuple(candles_5m[-pat.lookback:])):
+            return Decision("none", reason=f"pola {pattern} tidak cocok", **base)
+        side = pat.side
+        if reverse:
+            side = DOWN if side == UP else UP
+        decision = _apply_odds(side, ask_for, max_entry_price, base)
+        tag = f"{pattern}{' (lawan)' if reverse else ''}"
+        return replace(decision, reason=f"pola {tag} · {decision.reason}")
 
     if mode in ALWAYS_MODES:
         prev = closes[-2] if len(closes) >= 2 else close
