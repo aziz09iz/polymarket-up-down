@@ -25,7 +25,8 @@ except ImportError:  # pragma: no cover
 GAMMA_URL = "https://gamma-api.polymarket.com"
 CLOB_URL = "https://clob.polymarket.com"
 CLOB_WS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
-MARKET_INTERVAL_SECONDS = 300  # market BTC up/down 5 menit
+MARKET_INTERVAL_SECONDS = 300  # market crypto up/down 5 menit
+MARKET_PAIRS = ("btc", "eth", "sol", "xrp", "doge", "hype", "bnb")
 
 
 # -- helpers ---------------------------------------------------------------
@@ -34,8 +35,8 @@ def aligned_start(ts: float | None = None) -> int:
     return ts - ts % MARKET_INTERVAL_SECONDS
 
 
-def market_slug(ts: float | None = None) -> str:
-    return f"btc-updown-5m-{aligned_start(ts)}"
+def market_slug(ts: float | None = None, pair: str = "btc") -> str:
+    return f"{pair}-updown-5m-{aligned_start(ts)}"
 
 
 def _as_list(value) -> list:

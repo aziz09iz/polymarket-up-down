@@ -1,13 +1,16 @@
 """Rekam order book CLOB nyata ke SQLite untuk riset (tanpa trading).
 
 Menyimpan tiap detik: best bid/ask, tick size, jumlah level, dan 10 level
-teratas kedua sisi untuk setiap token market BTC 5m yang aktif. Resolusi
-market diisi setelah market tutup, sehingga data bisa dipakai untuk riset
-dengan harga ask/bid sungguhan (bukan mid).
+teratas kedua sisi untuk setiap token market crypto 5m (BTC, ETH, SOL, XRP,
+DOGE, HYPE, BNB) yang aktif. Resolusi market diisi setelah market tutup,
+sehingga data bisa dipakai untuk riset dengan harga ask/bid sungguhan (bukan
+mid).
 
-Jalankan::
+Satu pair = satu file SQLite (default: ``data/books.db`` untuk BTC,
+``data/books_<pair>.db`` untuk pair lain). Jalankan satu proses per pair::
 
     python -m btc_updown.recorder --hours 24
+    python -m btc_updown.recorder --pair eth --hours 360
 """
 
 import argparse
@@ -20,6 +23,7 @@ from pathlib import Path
 
 from .feeds.polymarket import (
     MARKET_INTERVAL_SECONDS,
+    MARKET_PAIRS,
     ClobOdds,
     PolymarketClient,
     aligned_start,
@@ -60,6 +64,13 @@ INSERT_BOOK = (
     "(ts, slug, token, side, best_bid, best_ask, tick, n_bid, n_ask, bids, asks) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+
+def default_db(pair: str = "btc") -> str:
+    """Lokasi DB default: BTC tetap di books.db, pair lain di books_<pair>.db."""
+    if pair == "btc":
+        return "data/books.db"
+    return f"data/books_{pair}.db"
 
 
 def compact(book: dict[float, float], reverse: bool = False) -> list[list[float]]:
@@ -122,13 +133,22 @@ def backfill_markets(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Rekam order book CLOB Polymarket")
-    parser.add_argument("--db", default="data/books.db", help="file SQLite output")
+    parser.add_argument(
+        "--pair", choices=MARKET_PAIRS, default="btc", help="pair market (default: btc)"
+    )
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="file SQLite output (default: data/books.db untuk btc, "
+        "data/books_<pair>.db untuk pair lain)",
+    )
     parser.add_argument("--interval", type=float, default=1.0, help="jeda sampling (detik)")
     parser.add_argument("--hours", type=float, default=0.0, help="berhenti setelah N jam (0 = terus)")
     args = parser.parse_args(argv)
+    db_path = args.db or default_db(args.pair)
 
-    Path(args.db).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(args.db)
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
     conn.executescript(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;"
     )
@@ -153,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     last_fetch = 0.0
     deadline = time.time() + args.hours * 3600 if args.hours > 0 else None
     last_backfill = 0.0
-    print(f"recorder mulai -> {args.db}", flush=True)
+    print(f"recorder mulai ({args.pair}) -> {db_path}", flush=True)
 
     try:
         while not stop.is_set():
@@ -163,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             if now - last_backfill >= 300:  # hasil resmi menyusul beberapa menit
                 last_backfill = now
                 backfill_markets(conn, client)
-            slug = market_slug(now)
+            slug = market_slug(now, args.pair)
             if market is None or slug != last_slug or now - last_fetch > 30:
                 if last_slug and slug != last_slug:
                     start = int(last_slug.rsplit("-", 1)[-1])
@@ -211,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         if last_slug:
             finalize_market(conn, client, last_slug)
         conn.close()
-    print("recorder berhenti", flush=True)
+    print(f"recorder {args.pair} berhenti", flush=True)
     return 0
 
 

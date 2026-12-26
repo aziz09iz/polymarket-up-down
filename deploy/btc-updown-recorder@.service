@@ -1,0 +1,23 @@
+[Unit]
+Description=Polymarket %i Up/Down 5m order book recorder (research data)
+After=network-online.target
+Wants=network-online.target
+OnFailure=btc-updown-alert@%n.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/polymarket-up-down
+ExecStart=/home/ubuntu/polymarket-up-down/.venv/bin/python -m btc_updown.recorder --pair %i --hours 360
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+StandardOutput=append:/home/ubuntu/polymarket-up-down/data/recorder-%i.log
+StandardError=append:/home/ubuntu/polymarket-up-down/data/recorder-%i.log
+
+[Install]
+WantedBy=multi-user.target

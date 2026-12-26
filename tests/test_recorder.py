@@ -4,10 +4,17 @@ import json
 import sqlite3
 import unittest
 
-from btc_updown.recorder import INSERT_BOOK, book_row, compact
+from btc_updown.recorder import INSERT_BOOK, book_row, compact, default_db
 
 
 class TestRecorder(unittest.TestCase):
+    def test_default_db_per_pair(self):
+        self.assertEqual(default_db(), "data/books.db")
+        self.assertEqual(default_db("btc"), "data/books.db")
+        self.assertEqual(default_db("eth"), "data/books_eth.db")
+        self.assertEqual(default_db("sol"), "data/books_sol.db")
+        self.assertEqual(default_db("bnb"), "data/books_bnb.db")
+
     def test_compact_best_first(self):
         book = {0.5: 10.0, 0.6: 5.0, 0.4: 1.0}
         self.assertEqual(compact(book), [[0.4, 1.0], [0.5, 10.0], [0.6, 5.0]])

@@ -4,7 +4,12 @@ import json
 import unittest
 from pathlib import Path
 
-from btc_updown.feeds.polymarket import aligned_start, market_slug, parse_market
+from btc_updown.feeds.polymarket import (
+    MARKET_PAIRS,
+    aligned_start,
+    market_slug,
+    parse_market,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gamma_market.json"
 
@@ -16,6 +21,13 @@ class TestPolymarketParsing(unittest.TestCase):
     def test_slug_is_aligned_to_5m(self):
         self.assertEqual(aligned_start(1783674612), 1783674600)
         self.assertEqual(market_slug(1783674612), "btc-updown-5m-1783674600")
+
+    def test_slug_for_other_pairs(self):
+        for pair in ("eth", "sol", "xrp", "doge", "hype", "bnb"):
+            self.assertIn(pair, MARKET_PAIRS)
+            self.assertEqual(
+                market_slug(1783674612, pair), f"{pair}-updown-5m-1783674600"
+            )
 
     def test_parse_market_fields(self):
         m = parse_market(self.raw)
