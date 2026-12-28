@@ -33,7 +33,7 @@ from .backtest import (
     timing_variants,
 )
 from .feeds.http import get_json
-from .feeds.polymarket import aligned_start
+from .feeds.polymarket import MARKET_PAIRS, aligned_start, market_slug
 from .models import DOWN, UP
 from .strategy import MODES, evaluate
 
@@ -79,6 +79,20 @@ class MarketBooks:
         if levels is None:
             return None
         return sum(size for price, size in levels if price <= cap + 1e-9)
+
+
+def slugs_without_side(conn: sqlite3.Connection) -> list[str]:
+    """Slug yang belum punya kolom ``side`` terisi (perlu lookup Gamma)."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(books)")]
+    if "side" not in cols:
+        return [r[0] for r in conn.execute("SELECT DISTINCT slug FROM books")]
+    return [
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT slug FROM books "
+            "WHERE slug NOT IN (SELECT slug FROM books WHERE side IS NOT NULL)"
+        )
+    ]
 
 
 def load_token_sides(slugs, cache_path: str = "") -> dict[str, dict[str, str]]:
@@ -158,8 +172,13 @@ def load_books(
 
 
 def replay(candles, books, resolved, variants, stake: float = 10.0,
-           cutoff: int = 30, fee: float = FEE_RATE) -> dict[str, dict]:
-    """Putar ulang sinyal dengan ask nyata. Return hasil per varian."""
+           cutoff: int = 30, fee: float = FEE_RATE, pair: str = "btc",
+           window: int | None = 120) -> dict[str, dict]:
+    """Putar ulang sinyal dengan ask nyata. Return hasil per varian.
+
+    ``window`` membatasi candle terakhir yang dievaluasi (default 120, sama
+    dengan ``runtime.candle_limit`` bot); ``None``/0 berarti seluruh histori.
+    """
     results: dict[str, dict] = {
         v.name: {"trades": [], "skip_price": 0, "skip_depth": 0} for v in variants
     }
@@ -178,12 +197,19 @@ def replay(candles, books, resolved, variants, stake: float = 10.0,
         volumes.append(candle.volume)
         timestamps.append(candle.ts)
         start = aligned_start(candle.ts)
-        slug = f"btc-updown-5m-{start}"
+        slug = market_slug(candle.ts, pair)
         book = books.get(slug)
         close_ts = candle.ts + 60
         if book is None or close_ts > start + MARKET_SECONDS - cutoff:
             continue
         frac = (close_ts - start) / MARKET_SECONDS
+        lo = max(0, len(closes) - window) if window else 0
+        w_closes = closes[lo:]
+        w_highs = highs[lo:]
+        w_lows = lows[lo:]
+        w_volumes = volumes[lo:]
+        w_opens = opens[lo:]
+        w_timestamps = timestamps[lo:]
         for v in variants:
             if slug in done[v.name]:
                 continue
@@ -194,9 +220,9 @@ def replay(candles, books, resolved, variants, stake: float = 10.0,
                 return _book.ask(side, _ts)
 
             d = evaluate(
-                closes, ask_for, v.max_price, v.period, v.mult, v.mode,
-                v.low, v.high, v.rsi_period, highs, lows, volumes,
-                opens=opens, timestamps=timestamps,
+                w_closes, ask_for, v.max_price, v.period, v.mult, v.mode,
+                v.low, v.high, v.rsi_period, w_highs, w_lows, w_volumes,
+                opens=w_opens, timestamps=w_timestamps,
                 pattern=getattr(v, "pattern", ""), reverse=getattr(v, "reverse", False),
             )
             if d.action != "enter" or d.ask is None:
@@ -243,13 +269,20 @@ def summarize(results: dict[str, dict], stake: float = 10.0) -> list[tuple]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Replay sinyal dengan ask nyata")
     parser.add_argument("--db", default="data/books.db")
+    parser.add_argument(
+        "--pair", choices=MARKET_PAIRS, default="btc", help="pair market (default: btc)"
+    )
+    parser.add_argument(
+        "--symbol", default=None, help="simbol Binance (default: <PAIR>USDT)"
+    )
     parser.add_argument("--stake", type=float, default=10.0)
     parser.add_argument("--only", default="", help="filter nama varian (dipisah koma)")
     args = parser.parse_args(argv)
+    symbol = args.symbol or f"{args.pair.upper()}USDT"
 
     conn = sqlite3.connect(args.db)
     conn.execute("PRAGMA busy_timeout = 5000")  # recorder bisa menulis bersamaan
-    slugs = [r[0] for r in conn.execute("SELECT DISTINCT slug FROM books")]
+    slugs = slugs_without_side(conn)
     token_sides = load_token_sides(slugs, "data/token_sides.json")
     books, resolved = load_books(conn, token_sides)
     first = conn.execute("SELECT MIN(ts) FROM books").fetchone()[0]
@@ -258,9 +291,12 @@ def main(argv: list[str] | None = None) -> int:
     if not books:
         print("tidak ada data book dengan resolusi")
         return 1
-    print(f"market dengan book+resolusi: {len(books)} · rentang {first} - {last}")
-    candles = fetch_btc_candles(first - 3600, last)
-    print(f"candle BTC: {len(candles)}")
+    print(
+        f"pair: {args.pair} · market dengan book+resolusi: {len(books)} · "
+        f"rentang {first} - {last}"
+    )
+    candles = fetch_btc_candles(first - 3600, last, symbol=symbol)
+    print(f"candle {symbol}: {len(candles)}")
 
     all_variants = (
         DEFAULT_VARIANTS + rsi_variants() + rsi_bb_variants() + extra_variants()
@@ -270,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.only:
         keys = [k.strip().lower() for k in args.only.split(",") if k.strip()]
         variants = [v for v in variants if any(k in v.name.lower() for k in keys)]
-    results = replay(candles, books, resolved, variants, stake=args.stake)
+    results = replay(candles, books, resolved, variants, stake=args.stake, pair=args.pair)
 
     hdr = (
         f"{'variant':38s}{'N':>5s}{'win%':>6s}{'ask':>6s}{'PnL':>9s}"

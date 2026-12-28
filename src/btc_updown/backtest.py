@@ -51,15 +51,17 @@ CLOB_HISTORY = "https://data-api.polymarket.com/v2/prices-history"
 # --------------------------------------------------------------------------
 # Data
 # --------------------------------------------------------------------------
-def fetch_btc_candles(start_ts: int, end_ts: int) -> list[Candle]:
-    """Ambil candle BTCUSDT 1m [start_ts, end_ts) dengan pagination Binance."""
+def fetch_btc_candles(
+    start_ts: int, end_ts: int, symbol: str = "BTCUSDT"
+) -> list[Candle]:
+    """Ambil candle 1m [start_ts, end_ts) dengan pagination Binance."""
     candles: list[Candle] = []
     cursor = start_ts * 1000
     end_ms = end_ts * 1000
     while cursor < end_ms:
         rows = get_json(
             BINANCE_KLINES,
-            {"symbol": "BTCUSDT", "interval": "1m", "startTime": cursor, "endTime": end_ms, "limit": 1000},
+            {"symbol": symbol, "interval": "1m", "startTime": cursor, "endTime": end_ms, "limit": 1000},
         )
         if not rows:
             break

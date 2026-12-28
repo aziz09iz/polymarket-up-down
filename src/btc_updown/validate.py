@@ -7,6 +7,7 @@ dengan t kecil hanyalah noise.
 Jalankan::
 
     python -m btc_updown.validate --db data/books.db
+    python -m btc_updown.validate --db data/books_eth.db --pair eth
 """
 
 import argparse
@@ -18,15 +19,18 @@ from .backtest import (
     DEFAULT_VARIANTS,
     creative_variants,
     extra_variants,
+    extreme_variants,
     fetch_btc_candles,
     frontier_variants,
     indicator_variants,
+    macd_filter_variants,
     research_variants,
     rsi_bb_variants,
     rsi_variants,
     timing_variants,
 )
-from .replay import load_books, load_token_sides, replay
+from .feeds.polymarket import MARKET_PAIRS
+from .replay import load_books, load_token_sides, replay, slugs_without_side
 from .strategy import MODES
 
 STAKE = 10.0
@@ -57,6 +61,17 @@ def evaluate_variant(trades, stake: float = STAKE, midpoint: int | None = None) 
     stats = trade_stats(net, stake)
     if stats is None:
         return None
+    won = sum(1 for t in trades if t[3])
+    gross_win = sum(x for x in net if x > 0)
+    gross_loss = -sum(x for x in net if x < 0)
+    stats.update(
+        {
+            "wr": won / len(trades) * 100,
+            "ask": sum(t[2] for t in trades) / len(trades),
+            "pnl": sum(net),
+            "pf": gross_win / gross_loss if gross_loss else float("inf"),
+        }
+    )
     if midpoint is not None:
         first = [t[4] - t[5] for t in trades if t[6] <= midpoint]
         second = [t[4] - t[5] for t in trades if t[6] > midpoint]
@@ -80,7 +95,8 @@ def all_variants() -> list:
     for group in (
         DEFAULT_VARIANTS, rsi_variants(), rsi_bb_variants(), extra_variants(),
         research_variants(), indicator_variants(), timing_variants(),
-        creative_variants(), frontier_variants(),
+        creative_variants(), frontier_variants(), macd_filter_variants(),
+        extreme_variants(),
     ):
         variants += [v for v in group if v.mode in MODES]
     return variants
@@ -89,16 +105,23 @@ def all_variants() -> list:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validasi statistik varian (ROI + t)")
     parser.add_argument("--db", default="data/books.db")
+    parser.add_argument(
+        "--pair", choices=MARKET_PAIRS, default="btc", help="pair market (default: btc)"
+    )
+    parser.add_argument(
+        "--symbol", default=None, help="simbol Binance (default: <PAIR>USDT)"
+    )
     parser.add_argument("--stake", type=float, default=STAKE)
     parser.add_argument("--min-n", type=int, default=50)
     parser.add_argument("--top", type=int, default=20)
     parser.add_argument("--daily", action="store_true", help="tampilkan ROI per hari UTC")
     parser.add_argument("--only", default="", help="filter nama varian (dipisah koma)")
     args = parser.parse_args(argv)
+    symbol = args.symbol or f"{args.pair.upper()}USDT"
 
     conn = sqlite3.connect(args.db)
     conn.execute("PRAGMA busy_timeout = 5000")
-    slugs = [r[0] for r in conn.execute("SELECT DISTINCT slug FROM books")]
+    slugs = slugs_without_side(conn)
     token_sides = load_token_sides(slugs, "data/token_sides.json")
     books, resolved = load_books(conn, token_sides)
     first = conn.execute("SELECT MIN(ts) FROM books").fetchone()[0]
@@ -108,12 +131,14 @@ def main(argv: list[str] | None = None) -> int:
         print("tidak ada data book dengan resolusi")
         return 1
 
-    candles = fetch_btc_candles(first - 3600, last)
+    candles = fetch_btc_candles(first - 3600, last, symbol=symbol)
     variants = all_variants()
     if args.only:
         keys = [k.strip().lower() for k in args.only.split(",") if k.strip()]
         variants = [v for v in variants if any(k in v.name.lower() for k in keys)]
-    results = replay(candles, books, resolved, variants, stake=args.stake)
+    results = replay(
+        candles, books, resolved, variants, stake=args.stake, pair=args.pair
+    )
     midpoint = (first + last) // 2
 
     rows = []
@@ -123,24 +148,30 @@ def main(argv: list[str] | None = None) -> int:
             rows.append((name, stats))
     rows.sort(key=lambda r: -r[1]["t"])
 
-    print(f"market: {len(books)} · varian n≥{args.min_n}: {len(rows)} · durasi {((last-first)/3600):.1f} jam")
+    print(
+        f"pair: {args.pair} ({symbol}) · market: {len(books)} · "
+        f"varian n≥{args.min_n}: {len(rows)} · durasi {((last-first)/3600):.1f} jam"
+    )
     hdr = (
-        f"{'variant':36s}{'N':>5s}{'ROI%':>7s}{'t':>6s}{'CI-low':>8s}"
-        f"{'paruh1':>8s}{'paruh2':>8s}"
+        f"{'variant':40s}{'N':>5s}{'WR%':>7s}{'ask':>7s}{'PnL':>9s}{'ROI%':>7s}"
+        f"{'t':>6s}{'CI-low':>8s}{'PF':>6s}{'paruh1':>8s}{'paruh2':>8s}"
     )
     print(hdr)
     print("-" * len(hdr))
-    for name, s in rows[: args.top]:
+    shown = rows if args.top <= 0 else rows[: args.top]
+    for name, s in shown:
         a = f"{s['half_a']:+7.1f}%" if s.get("half_a") is not None else "      -"
         b = f"{s['half_b']:+7.1f}%" if s.get("half_b") is not None else "      -"
+        pf = "inf" if s["pf"] == float("inf") else f"{s['pf']:.2f}"
         print(
-            f"{name[:36]:36s}{s['n']:5d}{s['roi']:+6.1f}%{s['t']:+6.2f}"
-            f"{s['ci_low']:+7.1f}%{a}{b}"
+            f"{name[:40]:40s}{s['n']:5d}{s['wr']:7.2f}{s['ask']:7.4f}"
+            f"{s['pnl']:+9.2f}{s['roi']:+6.1f}%{s['t']:+6.2f}"
+            f"{s['ci_low']:+7.1f}%{pf:>6s}{a}{b}"
         )
 
     if args.daily:
         print("\n== ROI per hari (varian teratas) ==")
-        for name, _stats in rows[: args.top]:
+        for name, _stats in shown:
             per_day = daily_roi(results[name]["trades"], args.stake)
             days = " · ".join(f"{day}: {roi:+.1f}%" for day, roi in sorted(per_day.items()))
             print(f"{name[:36]:36s} {days}")

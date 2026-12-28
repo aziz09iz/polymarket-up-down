@@ -1,4 +1,5 @@
-# Setting bot BTC Up/Down 5m paper.
+# Setting bot BTC Up/Down 5m paper. Paper akun dan runtime hanya BTC; pair alt
+# hanya dipakai untuk riset data (recorder/backtest), bukan trading paper/live.
 # Rahasia (token Telegram, akun live) ada di .env, bukan di sini.
 # Bisa diubah dari Telegram: /set <key> <value> untuk key yang didukung.
 
@@ -36,6 +37,7 @@ strategies:
     paper_only: true
     enabled: true
   # Varian RSI murni terbaik (t=-0.10) - pembanding, bukan kandidat.
+  # Dinonaktifkan 28 Des 2026: paper -11.1% (N=450) dan backtest BTC -2.3% (t=-0.27).
   - name: RSI7 mom 60c
     mode: rsi-momentum
     period: 7
@@ -45,7 +47,7 @@ strategies:
     high: 70
     rsi_period: 7
     paper_only: true
-    enabled: true
+    enabled: false
 
   # --- Kandidat pola candlestick (paper, riset 22 Des 2026) ---
   # Pola dihitung dari candle 5m (agregasi 1m Binance) yang berakhir tepat
@@ -54,12 +56,13 @@ strategies:
   # 0.30-0.60 jauh lebih baik. Belum ada yang tervalidasi signifikan di
   # book (3 hari); ini uji forward sambil menunggu data recorder bertambah.
   # Hammer Up: 9y open/close +1.17pp (z=+4.02), 3y TWAP proxy +7.69pp (z=+15.11).
+  # Dinonaktifkan 28 Des 2026: paper -10.6% (N=36) dan backtest BTC -16.8% (t=-1.16).
   - name: Hammer Up 60c
     mode: candle-pattern
     pattern: hammer
     max_price: 0.60
     paper_only: true
-    enabled: true
+    enabled: false
   # Shooting Star Down: 9y +1.44pp (z=+4.75), 3y TWAP proxy +9.07pp (z=+17.11).
   - name: ShootingStar Down 60c
     mode: candle-pattern
@@ -96,12 +99,13 @@ strategies:
     paper_only: true
     enabled: true
   # Dark Cloud Cover Down: 9y +0.60pp (z=+2.28), 3y TWAP proxy +4.38pp (z=+9.58).
+  # Dinonaktifkan 28 Des 2026: paper -12.8% (N=70) dan backtest BTC -9.6% (t=-0.85).
   - name: DarkCloud Down 60c
     mode: candle-pattern
     pattern: dark_cloud_cover
     max_price: 0.60
     paper_only: true
-    enabled: true
+    enabled: false
   # Kandidat mean reversion: beli Up setelah three_outside_down (nominal Down).
   # Book 3 hari: N=33 WR 72.7% ROI +39.4% t=+2.45 tapi TWAP proxy 3y 48.4%
   # dan belum lolos koreksi multiple-testing -> khusus uji forward.
