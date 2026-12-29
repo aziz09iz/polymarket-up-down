@@ -7,6 +7,7 @@ shares, dan hasil settle menambah payout bersih ke kas.
 
 import sqlite3
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 SCHEMA = """
@@ -365,6 +366,13 @@ class PaperEngine:
             for r in rows
         ]
 
+    @staticmethod
+    def _fmt_ts(ts) -> str:
+        if not ts:
+            return "-"
+        wib = datetime.fromtimestamp(int(ts), UTC) + timedelta(hours=7)
+        return wib.strftime("%m-%d %H:%M")
+
     def history_text(self, limit: int = 5, account: str | None = None) -> str:
         rows = self.db.execute(
             "SELECT * FROM positions WHERE account = ? AND status != 'OPEN' ORDER BY id DESC LIMIT ?",
@@ -375,11 +383,12 @@ class PaperEngine:
         lines = []
         for p in rows:
             icon = {"WON": "✅", "LOST": "❌"}.get(p["status"], "•")
-            # pnl NULL untuk entry yang gagal / belum settle.
-            pnl = f" {p['pnl']:+.2f}" if p["pnl"] is not None else ""
+            # pnl NULL untuk entry gagal / belum settle.
+            pnl = f"{p['pnl']:+.2f}" if p["pnl"] is not None else "-"
+            when = self._fmt_ts(p["exit_ts"] or p["entry_ts"])
             lines.append(
-                f"{icon} #{p['id']} {p['side']} @{p['odds']:.2f}{pnl} "
-                f"{p['status']} · {p['market_slug']}"
+                f"{icon} #{p['id']} {when} {p['side']:<4} @{p['odds']:.2f} "
+                f"{p['status']:<6} {pnl:>7} · {p['market_slug']}"
             )
         return "\n".join(lines)
 
@@ -392,10 +401,11 @@ class PaperEngine:
             return "Belum ada posisi."
         lines = []
         for p in rows:
-            pnl = "" if p["pnl"] is None else f" pnl={p['pnl']:+.2f}"
+            pnl = "-" if p["pnl"] is None else f"{p['pnl']:+.2f}"
+            when = self._fmt_ts(p["exit_ts"] or p["entry_ts"])
             lines.append(
-                f"#{p['id']} {p['market_slug']} {p['side']} @{p['odds']:.2f} "
-                f"stake={p['stake']:.2f} {p['status']}{pnl}"
+                f"#{p['id']} {when} {p['side']:<4} @{p['odds']:.2f} "
+                f"stake={p['stake']:.2f} {p['status']:<6} {pnl:>7} · {p['market_slug']}"
             )
         return "\n".join(lines)
 

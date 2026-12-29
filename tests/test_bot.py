@@ -19,13 +19,32 @@ class QuietTelegram:
 
     def __init__(self):
         self.messages = []
+        self.markups = []
+        self.edits = []
+        self.answers = []
+        self.incoming = []
+        self.callback_queue = []
 
-    def send(self, text):
+    def send(self, text, reply_markup=None):
         self.messages.append(text)
+        self.markups.append(reply_markup)
+        return True
+
+    def edit(self, text, message_id, reply_markup=None):
+        self.edits.append((message_id, text, reply_markup))
+        return True
+
+    def answer_callback(self, callback_id, text=""):
+        self.answers.append((callback_id, text))
         return True
 
     def poll(self):
-        return []
+        out, self.incoming = self.incoming, []
+        return out
+
+    def poll_callbacks(self):
+        out, self.callback_queue = self.callback_queue, []
+        return out
 
 
 def make_market(slug="btc-updown-5m-test", **overrides):
@@ -736,6 +755,134 @@ class TestBotFlow(unittest.TestCase):
         bot.tick()
         for text in (bot.status_text(), bot.balance_text(), bot.pnl_text(), bot.positions_text()):
             self.assertIn("test", text)
+
+    def test_status_command_sends_dashboard_and_inline_menu(self):
+        market = make_market()
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()
+        bot.tg.incoming.append((bot.tg.chat_id, "/status"))
+        bot.handle_commands()
+        text = bot.tg.messages[-1]
+        self.assertIn("Status", text)
+        self.assertIn("Filter:", text)
+        self.assertIn("Tick terakhir", text)
+        markup = bot.tg.markups[-1]
+        self.assertIn("inline_keyboard", markup)
+        flat = [b for row in markup["inline_keyboard"] for b in row]
+        self.assertTrue(any(b["callback_data"] == "v:balance" for b in flat))
+
+    def test_callback_navigation_edits_message(self):
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        bot.tg.callback_queue.append(("test", "v:balance", 77, "cb1"))
+        bot.handle_commands()
+        message_id, text, markup = bot.tg.edits[-1]
+        self.assertEqual(message_id, 77)
+        self.assertIn("Accounts", text)
+        self.assertIn("inline_keyboard", markup)
+        self.assertEqual(bot.tg.answers[-1][0], "cb1")
+
+    def test_pause_button_requires_confirmation(self):
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        bot.tg.callback_queue.append(("test", "c:pause", 11, "cb1"))
+        bot.handle_commands()
+        self.assertFalse(bot.paused)
+        self.assertIn("Pause bot?", bot.tg.edits[-1][1])
+        yes = [
+            b for row in bot.tg.edits[-1][2]["inline_keyboard"] for b in row
+            if b["callback_data"] == "a:do_pause"
+        ]
+        self.assertTrue(yes)
+        bot.tg.callback_queue.append(("test", "a:do_pause", 11, "cb2"))
+        bot.handle_commands()
+        self.assertTrue(bot.paused)
+
+    def test_strategy_toggle_requires_confirmation(self):
+        import tempfile
+        from pathlib import Path
+
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            path.write_text("strategies:\n  - name: test\n    mode: breakout\n    enabled: true\n")
+            bot.settings_path = str(path)
+            bot.tg.callback_queue.append(("test", "c:toggle:0", 12, "cb1"))
+            bot.handle_commands()
+            self.assertTrue(bot.runtimes[0].spec.enabled)
+            self.assertIn("Nonaktifkan strategi?", bot.tg.edits[-1][1])
+            bot.tg.callback_queue.append(("test", "a:do_toggle:0", 12, "cb2"))
+            bot.handle_commands()
+            self.assertFalse(bot.runtimes[0].spec.enabled)
+            self.assertIn("enabled: false", path.read_text())
+
+    def test_set_command_requires_confirmation(self):
+        import tempfile
+        from pathlib import Path
+
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            path.write_text("paper:\n  stake: 10\n")
+            bot.settings_path = str(path)
+            bot.tg.incoming.append(("test", "/set stake 12"))
+            bot.handle_commands()
+            self.assertEqual(bot.cfg.stake, 10.0)
+            self.assertIn("Konfirmasi setting", bot.tg.messages[-1])
+            yes = [
+                b for row in bot.tg.markups[-1]["inline_keyboard"] for b in row
+                if b["callback_data"].startswith("a:set:")
+            ]
+            self.assertTrue(yes)
+            bot.tg.callback_queue.append(("test", yes[0]["callback_data"], 13, "cb1"))
+            bot.handle_commands()
+            self.assertEqual(bot.cfg.stake, 12.0)
+            self.assertIn("stake: 12.0", path.read_text())
+
+    def test_skip_counts_appear_in_daily_summary(self):
+        market = make_market()
+        tg = QuietTelegram()
+        rt = make_runtime("test", 0.60)
+        bot = Bot(
+            Config(entry_filters=EntryFilters(skip_price_min=0.55, skip_price_max=0.65)),
+            feed=MockFeed(), tg=tg, runtimes=[rt],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.57, "Down": 0.43}),
+        )
+        bot.tick()
+        bot.tick()
+        self.assertEqual(len(bot._skip_events), 1)
+        summary = bot.daily_summary_text()
+        self.assertIn("Skip sinyal", summary)
+        self.assertIn("odds di zona rugi", summary)
+        self.assertIn("Total skip: <b>1</b>", summary)
+
+    def test_entry_alert_shows_filter_passed(self):
+        market = make_market()
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()
+        self.assertTrue(any("Filter: lolos" in m for m in bot.tg.messages))
+
+    def test_views_and_submenus(self):
+        market = make_market()
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()
+        self.engine.settle(market.slug, "Up")
+        daily, daily_markup = bot.render_view("daily", "3")
+        self.assertIn("Daily PnL", daily)
+        self.assertIn("hari positif", daily)
+        self.assertIn("SD", daily)
+        self.assertIn("v:daily:3", str(daily_markup))
+        history, history_markup = bot.render_view("history", "25")
+        self.assertIn("25 per akun", history)
+        self.assertIn("v:history:25", str(history_markup))
+        positions, positions_markup = bot.render_view("positions", "25")
+        self.assertIn("25 per akun", positions)
+        self.assertIn("v:positions:25", str(positions_markup))
+        strategy, strategy_markup = bot.render_view("strategy")
+        self.assertIn("PnL", strategy)
+        self.assertIn("WR", strategy)
+        self.assertIn("c:toggle:0", str(strategy_markup))
+        settings, _ = bot.render_view("settings")
+        self.assertIn("Filter entry:", settings)
 
 
 if __name__ == "__main__":

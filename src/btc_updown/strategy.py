@@ -128,7 +128,9 @@ class EntryFilters:
             parts.append(f"skip {self.skip_price_min:.2f}-{self.skip_price_max:.2f}")
         if self.blocked_hours_utc:
             parts.append(
-                "skip jam " + ",".join(f"{h:02d}" for h in self.blocked_hours_utc) + " UTC"
+                "skip jam "
+                + ",".join(f"{h:02d}" for h in self.blocked_hours_utc)
+                + " UTC (WIB +7)"
             )
         if self.pattern_bb_pos_min is not None and self.pattern_bb_pos_max is not None:
             parts.append(

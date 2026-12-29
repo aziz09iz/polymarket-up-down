@@ -1,8 +1,11 @@
 """Orkestrasi bot: multi-strategi/akun paper, rotasi market, sinyal, Telegram."""
 
+import inspect
+import statistics
 import threading
 import time
 import traceback
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -156,6 +159,24 @@ def fmt_pf_stats(stats: dict) -> str:
     return fmt_pf(stats["pf"]) if (stats["wins"] + stats["losses"]) else "-"
 
 
+def skip_category(reason: str) -> str:
+    """Kelompokkan alasan skip untuk ringkasan harian."""
+    r = (reason or "").lower()
+    if "batas bawah" in r:
+        return "odds < batas bawah"
+    if "zona rugi" in r:
+        return "odds di zona rugi"
+    if "utc diblokir" in r:
+        return "jam UTC diblokir"
+    if "bb_pos" in r:
+        return "pola bb_pos"
+    if "odds tidak tersedia" in r:
+        return "odds tidak tersedia"
+    if "odds" in r and "batas" in r:
+        return "odds > batas strategi"
+    return "lainnya"
+
+
 NOTIFY_KINDS = {
     "all": {"entry", "settle", "skip", "error", "summary"},
     "trades": {"entry", "settle", "error", "summary"},
@@ -254,7 +275,45 @@ class Bot:
         self._last_summary_day = ""
         self._last_reconcile = 0.0
         self._last_keepalive = 0.0
+        self._last_tick = 0.0
+        self._skip_events: list[tuple[int, str]] = []
+        self._skip_seen: set[tuple[str, str, str]] = set()
+        self._pending: dict[str, tuple[str, str]] = {}
+        self._pending_seq = 0
+        self._tg_markup = self._supports_markup()
         self.started_at = time.time()
+
+    def _supports_markup(self) -> bool:
+        try:
+            return "reply_markup" in inspect.signature(self.tg.send).parameters
+        except (TypeError, ValueError):
+            return False
+
+    def send_ui(self, text: str, markup: dict | None = None) -> bool:
+        """Kirim pesan UI; tombol inline hanya kalau transport mendukung."""
+        if markup is not None and self._tg_markup:
+            try:
+                return self.tg.send(text, reply_markup=markup)
+            except TypeError:
+                pass
+        return self.tg.send(text)
+
+    def edit_ui(self, text: str, message_id: int | None, markup: dict | None = None) -> bool:
+        """Edit pesan untuk navigasi tombol; fallback kirim baru pesan."""
+        edit = getattr(self.tg, "edit", None)
+        if edit is not None and message_id is not None:
+            try:
+                if edit(text, message_id, reply_markup=markup if self._tg_markup else None):
+                    return True
+            except TypeError:
+                try:
+                    if edit(text, message_id):
+                        return True
+                except Exception as exc:  # noqa: BLE001
+                    self.log("telegram edit error:", exc)
+            except Exception as exc:  # noqa: BLE001
+                self.log("telegram edit error:", exc)
+        return self.send_ui(text, markup)
 
     # -- logging -----------------------------------------------------------
     def log(self, *args) -> None:
@@ -561,6 +620,7 @@ class Bot:
                     return
                 blocked = self.entry_filter_reason(runtime, decision, fresh)
                 if blocked:
+                    self._record_skip(market.slug, runtime.spec.name, blocked)
                     self.log(
                         f"[{runtime.spec.name}] entry batal setelah {latency:g}s: {blocked}"
                     )
@@ -602,6 +662,7 @@ class Bot:
 
         blocked = self.entry_filter_reason(runtime, decision, decision.ask)
         if blocked:
+            self._record_skip(market.slug, runtime.spec.name, blocked)
             self.log(f"[{runtime.spec.name}] entry batal: {blocked}")
             return
 
@@ -655,6 +716,7 @@ class Bot:
             f"{close_line}\n"
             f"{bb_line}\n"
             f"📝 {esc(decision.reason)}\n"
+            f"🧭 Filter: lolos · jam {datetime.fromtimestamp(self.clock(), UTC).hour:02d} UTC\n"
             f"💰 Odds {fmt_odds(decision.ask)} · stake {money(stake)} · "
             f"shares {stake / decision.ask:.2f}\n"
             f"\n"
@@ -664,6 +726,7 @@ class Bot:
 
     # -- one cycle ---------------------------------------------------------
     def tick(self) -> None:
+        self._last_tick = self.clock()
         self.handle_commands()
         self.settle_due()
         self.maybe_reconcile()
@@ -734,6 +797,7 @@ class Bot:
             if decision.action == "enter":
                 blocked = self.entry_filter_reason(runtime, decision, decision.ask, hour_utc)
                 if blocked:
+                    self._record_skip(market.slug, runtime.spec.name, blocked)
                     self.log(f"[{runtime.spec.name}] skip filter: {blocked}")
                     skips.setdefault((market.slug, decision.side or ""), []).append(
                         (runtime.spec.name, blocked, decision.ask)
@@ -741,6 +805,7 @@ class Bot:
                 else:
                     self.enter(runtime, market, candles[-1], decision)
             elif decision.action == "skip":
+                self._record_skip(market.slug, runtime.spec.name, decision.reason)
                 skips.setdefault((market.slug, decision.side or ""), []).append(
                     (runtime.spec.name, decision.reason, decision.ask)
                 )
@@ -779,20 +844,290 @@ class Bot:
                         "skip",
                     )
                 continue
-            names = ", ".join(n for n, _r, _a in items)
             odds = next((a for _n, _r, a in items if a is not None), None)
-            reasons = "; ".join(sorted({r for _n, r, _a in items}))
-            detail = f" · odds {fmt_odds(odds)}" if odds is not None else ""
-            self.notify(
-                f"⏭️ <b>SKIP {side_label(side)}</b> · {len(items)} strategi\n"
-                f"🏦 <code>{esc(slug)}</code>\n"
-                f"\n"
-                f"👥 {esc(names)}\n"
-                f"📝 {esc(reasons)}{detail}",
-                "skip",
-            )
+            groups: dict[str, list[str]] = {}
+            for name, reason, _ask in items:
+                groups.setdefault(reason, []).append(name)
+            lines = [
+                f"⏭️ <b>SKIP {side_label(side)}</b> · {len(items)} strategi",
+                f"🏦 <code>{esc(slug)}</code>",
+                "",
+            ]
+            for reason, names in groups.items():
+                lines.append(f"📝 {esc(reason)}")
+                lines.append(f"👥 {esc(', '.join(names))}")
+            if odds is not None:
+                lines.append(f"💰 Odds {fmt_odds(odds)}")
+            self.notify("\n".join(lines), "skip")
 
     # -- telegram UI -------------------------------------------------------
+    @staticmethod
+    def _btn(text: str, data: str) -> dict:
+        return {"text": text, "callback_data": data}
+
+    def main_menu(self) -> dict:
+        rows = [
+            [
+                self._btn("📊 Status", "v:status"),
+                self._btn("💰 Balance", "v:balance"),
+                self._btn("📈 PnL", "v:pnl"),
+            ],
+            [
+                self._btn("🗓 Daily", "v:daily:7"),
+                self._btn("🏆 Ranking", "v:leaderboard"),
+                self._btn("🏦 Market", "v:market"),
+            ],
+            [
+                self._btn("🧠 Strategy", "v:strategy"),
+                self._btn("⚙️ Settings", "v:settings"),
+                self._btn("🧾 History", "v:history:5"),
+            ],
+            [
+                self._btn("🗂 Positions", "v:positions:10"),
+                self._btn("❓ Help", "v:help"),
+                self._btn("🔄 Refresh", "v:status"),
+            ],
+            [
+                self._btn(
+                    "▶️ Resume" if self.paused else "⏸ Pause",
+                    "c:resume" if self.paused else "c:pause",
+                )
+            ],
+        ]
+        return {"inline_keyboard": rows}
+
+    def daily_menu(self, days: int) -> dict:
+        rows = [
+            [
+                self._btn(("• " if d == days else "") + f"{d} hari", f"v:daily:{d}")
+                for d in (3, 7, 14, 30)
+            ],
+            [
+                self._btn("🔄 Refresh", f"v:daily:{days}"),
+                self._btn("⬅️ Status", "v:status"),
+            ],
+        ]
+        return {"inline_keyboard": rows}
+
+    def strategy_menu(self) -> dict:
+        rows = []
+        for i, runtime in enumerate(self.runtimes):
+            if runtime.spec.enabled:
+                rows.append([self._btn(f"⏸ Off · {runtime.spec.name}", f"c:toggle:{i}")])
+            else:
+                rows.append([self._btn(f"▶️ On · {runtime.spec.name}", f"c:toggle:{i}")])
+        rows.append(
+            [
+                self._btn("📊 Status", "v:status"),
+                self._btn("⚙️ Settings", "v:settings"),
+            ]
+        )
+        return {"inline_keyboard": rows}
+
+    def history_menu(self, limit: int) -> dict:
+        rows = [
+            [
+                self._btn(("• " if n == limit else "") + f"{n}", f"v:history:{n}")
+                for n in (5, 10, 25, 50)
+            ],
+            [
+                self._btn("🔄 Refresh", f"v:history:{limit}"),
+                self._btn("⬅️ Status", "v:status"),
+            ],
+        ]
+        return {"inline_keyboard": rows}
+
+    def positions_menu(self, limit: int) -> dict:
+        rows = [
+            [
+                self._btn(("• " if n == limit else "") + f"{n}", f"v:positions:{n}")
+                for n in (10, 25, 50)
+            ],
+            [
+                self._btn("🔄 Refresh", f"v:positions:{limit}"),
+                self._btn("⬅️ Status", "v:status"),
+            ],
+        ]
+        return {"inline_keyboard": rows}
+
+    def _confirm_menu(self, yes_data: str, no_data: str) -> dict:
+        return {
+            "inline_keyboard": [
+                [self._btn("✅ Ya", yes_data), self._btn("❌ Batal", no_data)]
+            ]
+        }
+
+    def render_view(self, view: str, arg: str = "") -> tuple[str, dict]:
+        if view == "balance":
+            return self.balance_text(), self.main_menu()
+        if view == "pnl":
+            return self.pnl_text(), self.main_menu()
+        if view == "leaderboard":
+            return self.leaderboard_text(), self.main_menu()
+        if view == "market":
+            return self.market_text(), self.main_menu()
+        if view == "strategy":
+            return self.strategy_text(), self.strategy_menu()
+        if view == "settings":
+            return self.settings_text(), self.main_menu()
+        if view == "history":
+            try:
+                limit = int(arg) if arg else 5
+            except (TypeError, ValueError):
+                limit = 5
+            return self.history_text(limit), self.history_menu(limit)
+        if view == "positions":
+            try:
+                limit = int(arg) if arg else 10
+            except (TypeError, ValueError):
+                limit = 10
+            return self.positions_text(limit), self.positions_menu(limit)
+        if view == "help":
+            return self.help_text(), self.main_menu()
+        if view == "daily":
+            try:
+                days = int(arg) if arg else 7
+            except (TypeError, ValueError):
+                days = 7
+            return self.daily_text(days), self.daily_menu(days)
+        return self.status_text(), self.main_menu()
+
+    def _record_skip(self, slug: str, strategy: str, reason: str) -> None:
+        key = (slug, strategy, reason)
+        if key in self._skip_seen:
+            return
+        self._skip_seen.add(key)
+        now = int(self.clock())
+        self._skip_events.append((now, skip_category(reason)))
+        cutoff = now - 86400
+        if self._skip_events and self._skip_events[0][0] < cutoff:
+            self._skip_events = [event for event in self._skip_events if event[0] >= cutoff]
+
+    def skip_summary_lines(self, since: int | None = None) -> list[str]:
+        now = int(self.clock())
+        cutoff = since if since is not None else now - 86400
+        events = [(ts, cat) for ts, cat in self._skip_events if ts >= cutoff]
+        if not events:
+            return []
+        counts = Counter(cat for _ts, cat in events)
+        lines = ["", "🧭 <b>Skip sinyal (filter/odds)</b>"]
+        for cat, n in counts.most_common():
+            lines.append(f"· {esc(cat)}: <b>{n}</b>")
+        lines.append(f"Total skip: <b>{len(events)}</b>")
+        return lines
+
+    def handle_callbacks(self) -> None:
+        poll = getattr(self.tg, "poll_callbacks", None)
+        if poll is None:
+            return
+        for chat_id, data, message_id, cb_id in poll():
+            if self.tg.chat_id and chat_id != self.tg.chat_id:
+                continue  # hanya pemilik bot
+            if not self.tg.chat_id:
+                self.tg.chat_id = chat_id
+            toast = ""
+            try:
+                toast = self._handle_callback(data, message_id) or ""
+            except Exception as exc:  # noqa: BLE001 - callback error jangan matikan bot
+                self.log("callback error:", exc)
+                toast = f"Gagal: {exc}"
+            answer = getattr(self.tg, "answer_callback", None)
+            if answer is not None:
+                try:
+                    answer(cb_id, toast)
+                except Exception as exc:  # noqa: BLE001
+                    self.log("telegram answerCallbackQuery error:", exc)
+
+    def _handle_callback(self, data: str, message_id: int | None) -> str:
+        parts = (data or "").split(":")
+        kind = parts[0] if parts else ""
+
+        if kind == "v":
+            view = parts[1] if len(parts) > 1 else "status"
+            arg = ":".join(parts[2:])
+            text, markup = self.render_view(view, arg)
+            self.edit_ui(text, message_id, markup)
+            return ""
+
+        action = parts[1] if len(parts) > 1 else ""
+        arg = ":".join(parts[2:])
+
+        if action == "pause":
+            self.edit_ui(
+                "⏸️ <b>Pause bot?</b>\n"
+                "Posisi yang sudah ada tetap disettle, tapi tidak ada entry baru.",
+                message_id,
+                self._confirm_menu("a:do_pause", "v:status"),
+            )
+            return ""
+        if action == "resume":
+            self.edit_ui(
+                "▶️ <b>Resume bot?</b>\nBot akan kembali membuka posisi sesuai sinyal dan filter.",
+                message_id,
+                self._confirm_menu("a:do_resume", "v:status"),
+            )
+            return ""
+        if action == "do_pause":
+            self.paused = True
+            text, markup = self.render_view("status")
+            self.edit_ui("⏸️ <b>Bot di-pause.</b>\n\n" + text, message_id, markup)
+            return "Bot di-pause"
+
+        # aksi dikonfirmasi memakai prefix "do_"
+        if action == "toggle":
+            try:
+                idx = int(arg)
+                runtime = self.runtimes[idx]
+            except (ValueError, IndexError):
+                text, markup = self.render_view("strategy")
+                self.edit_ui(text, message_id, markup)
+                return "Strategi tidak ditemukan"
+            verb = "Nonaktifkan" if runtime.spec.enabled else "Aktifkan"
+            self.edit_ui(
+                f"🧠 <b>{verb} strategi?</b>\n"
+                f"<b>{esc(runtime.spec.name)}</b>\n"
+                f"Status sekarang: {'✅ aktif' if runtime.spec.enabled else '⏸️ off'}",
+                message_id,
+                self._confirm_menu(f"a:do_toggle:{idx}", "v:strategy"),
+            )
+            return ""
+        if action == "do_toggle":
+            try:
+                idx = int(arg)
+                runtime = self.runtimes[idx]
+            except (ValueError, IndexError):
+                text, markup = self.render_view("strategy")
+                self.edit_ui(text, message_id, markup)
+                return "Strategi tidak ditemukan"
+            new_state = not runtime.spec.enabled
+            self.toggle_strategy(runtime.spec.name, new_state, reply=False)
+            text, markup = self.render_view("strategy")
+            self.edit_ui(text, message_id, markup)
+            return f"Strategi {runtime.spec.name} {'diaktifkan' if new_state else 'dinonaktifkan'}"
+        if action == "set":
+            pending = self._pending.get(arg)
+            if pending is None:
+                text, markup = self.render_view("settings")
+                self.edit_ui("⚠️ Sesi konfirmasi sudah tidak berlaku.\n\n" + text, message_id, markup)
+                return "Sesi konfirmasi kadaluarsa"
+            key, raw = self._pending.pop(arg)
+            ok = self.apply_setting(key, raw, reply=False)
+            text, markup = self.render_view("settings")
+            self.edit_ui(
+                ("✅ " if ok else "⚠️ ") + f"<b>{esc(key)}</b> = <code>{esc(raw)}</code>\n\n" + text,
+                message_id,
+                markup,
+            )
+            return "Setting disimpan" if ok else "Setting gagal"
+
+        if action == "do_resume":
+            self.paused = False
+            text, markup = self.render_view("status")
+            self.edit_ui("▶️ <b>Bot aktif lagi.</b>\n\n" + text, message_id, markup)
+            return "Bot aktif lagi"
+
+        return ""
+
     def uptime_text(self) -> str:
         secs = int(time.time() - self.started_at)
         h, rest = divmod(secs, 3600)
@@ -861,11 +1196,24 @@ class Bot:
         return f"∑ Total · 💵 {money(total_bal)} · 📈 equity {money(total_eq)} · PnL {total_pnl:+.2f}"
 
     def status_text(self) -> str:
-        """Ringkas satu pesan: mode, market, saldo wallet vs ledger, posisi."""
+        """Ringkas satu pesan: mode, market, akun, filter, posisi."""
         market = self.current_market()
         ws_odds = "🟢" if getattr(self.odds, "websocket_active", False) else "⚪"
+        ws_price = "🟢" if getattr(self.feed, "websocket_active", False) else "⚪"
         runtimes = self._unique_runtimes()
-        ledger = sum(rt.engine.stats()["balance"] for rt in runtimes)
+        balances = [rt.engine.stats() for rt in runtimes]
+        ledger = sum(st["balance"] for st in balances)
+        equity = sum(st["equity"] for st in balances)
+        total_pnl = sum(st["pnl"] for st in balances)
+        start = sum(st["start_balance"] for st in balances)
+        roi = (total_pnl / start * 100) if start else 0.0
+        now_ts = int(self.clock())
+        day_start = int(
+            datetime.fromtimestamp(now_ts, UTC)
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .timestamp()
+        )
+        today_pnl = sum(rt.engine.window_stats(day_start)["pnl"] for rt in runtimes)
 
         wallet = None
         for runtime in runtimes:
@@ -886,15 +1234,32 @@ class Bot:
         if market:
             left = max(0, int(market.end_ts - self.clock()))
             lines.append(f"🏦 <code>{esc(market.slug)}</code> · ⏳ {left}s")
-        lines.append(f"🕸 Harga 🟢 · odds {ws_odds} · poll {self.cfg.poll_seconds:g}s")
+        try:
+            candles = self.feed.closed_candles(self.cfg.candle_limit)
+            if candles:
+                lines.append(f"₿ BTC close 1m: <b>{candles[-1].close:,.2f}</b>")
+        except Exception:  # noqa: BLE001 - harga gagal tidak boleh mematikan /status
+            pass
+        lines.append(
+            f"💰 Equity {money(equity)} · Saldo {money(ledger)} · "
+            f"PnL {total_pnl:+.2f} ({roi:+.1f}%)"
+        )
+        lines.append(f"📈 Hari ini {today_pnl:+.2f} · 💼 Modal {money(start)}")
+        lines.append(f"🧭 Filter: {esc(self.cfg.entry_filters.label())}")
+        lines.append(
+            f"🕸 Harga {ws_price} · odds {ws_odds} · poll {self.cfg.poll_seconds:g}s"
+        )
+        if self._last_tick:
+            age = max(0, int(self.clock() - self._last_tick))
+            lines.append(f"🤖 Tick terakhir {age}s lalu")
+        else:
+            lines.append("🤖 Tick terakhir: belum ada")
 
         if wallet is not None:
             lines.append(
                 f"💵 Wallet {money(wallet)} · ledger {money(ledger)} · "
                 f"selisih {wallet - ledger:+.2f}"
             )
-        else:
-            lines.append(f"💵 Ledger {money(ledger)}")
 
         opens = [
             (runtime.engine.account, pos)
@@ -1038,6 +1403,7 @@ class Bot:
         open_pos = sum(rt.engine.stats()["open"] for rt in self._unique_runtimes())
         lines.append("")
         lines.append(f"🎯 Posisi open: {open_pos}")
+        lines.extend(self.skip_summary_lines())
         if self._entry_failures:
             lines.append("")
             lines.append("⚠️ <b>Entry gagal (digest)</b>")
@@ -1068,42 +1434,49 @@ class Bot:
         if not all_days:
             return f"🗓 <b>Daily PnL</b> · {days} hari terakhir\n\nBelum ada trade yang selesai."
 
-        lines = [f"🗓 <b>Daily PnL</b> · {days} hari terakhir (UTC)", "━━━━━━━━━━━━━━━━"]
+        lines = [f"🗓 <b>Daily PnL</b> · {days} hari terakhir (UTC; WIB = UTC+7)", "━━━━━━━━━━━━━━━━"]
         total = total_n = total_w = 0
         day_pnls: list[float] = []
         for day in all_days:
             pnl = sum(rows[day]["pnl"] for rows in per_account.values() if day in rows)
             n = sum(rows[day]["n"] for rows in per_account.values() if day in rows)
             w = sum(rows[day]["wins"] for rows in per_account.values() if day in rows)
-            parts = " · ".join(
-                f"{name} {rows[day]['pnl']:+.2f}"
+            icon = "🟢" if pnl >= 0 else "🔴"
+            wr = (w / n * 100) if n else 0.0
+            lines.append("")
+            lines.append(f"{icon} <b>{day}</b> · {pnl:+.2f} · {n} trade · WR {wr:.0f}%")
+            details = [
+                f"• {esc(name)}: {rows[day]['pnl']:+.2f} "
+                f"({rows[day]['n']} trade, {rows[day]['wins']}W/{rows[day]['losses']}L)"
                 for name, rows in per_account.items()
                 if day in rows
-            )
-            icon = "🟢" if pnl >= 0 else "🔴"
-            lines.append("")
-            lines.append(f"{icon} <b>{day}</b> · {pnl:+.2f}")
-            lines.append(f"{n} trade · ✅ {w} / ❌ {n - w}")
-            lines.append(f"👥 {esc(parts)}")
+            ]
+            lines.append("<blockquote expandable>" + "\n".join(details) + "</blockquote>")
             total += pnl
             total_n += n
             total_w += w
             day_pnls.append(pnl)
 
+        avg = total / len(day_pnls)
+        sd = statistics.stdev(day_pnls) if len(day_pnls) > 1 else 0.0
+        positive_days = sum(1 for p in day_pnls if p > 0)
         lines.append("")
         lines.append("━━━━━━━━━━━━━━━━")
-        lines.append(f"∑ <b>{total:+.2f}</b> · avg/hari {total / len(day_pnls):+.2f}")
-        lines.append(f"🥇 best {max(day_pnls):+.2f} · 🥉 worst {min(day_pnls):+.2f}")
+        lines.append(f"∑ <b>{total:+.2f}</b> · avg/hari {avg:+.2f} · SD {sd:.2f}")
+        lines.append(
+            f"✅ hari positif {positive_days}/{len(day_pnls)} · "
+            f"🥇 best {max(day_pnls):+.2f} · 🥉 worst {min(day_pnls):+.2f}"
+        )
         if total_n:
             lines.append(f"📊 {total_n} trade · win rate {total_w / total_n * 100:.1f}%")
         return "\n".join(lines)
 
-    def positions_text(self) -> str:
-        parts = ["🗂 <b>Posisi terakhir</b>"]
+    def positions_text(self, limit: int = 10) -> str:
+        parts = [f"🗂 <b>Posisi terakhir</b> · {limit} per akun (WIB)"]
         for runtime in self._unique_runtimes():
             parts.append("")
             parts.append(f"<b>{esc(runtime.engine.account)}</b>")
-            parts.append("<pre>" + esc(runtime.engine.positions_text()) + "</pre>")
+            parts.append("<pre>" + esc(runtime.engine.positions_text(limit)) + "</pre>")
         return "\n".join(parts)
 
     def reconcile_text(self) -> str:
@@ -1145,18 +1518,20 @@ class Bot:
         )
         return "\n".join(parts)
 
-    def history_text(self) -> str:
-        parts = ["🧾 <b>Trade terakhir (selesai)</b>"]
+    def history_text(self, limit: int = 5) -> str:
+        parts = [f"🧾 <b>Trade terakhir (selesai)</b> · {limit} per akun (WIB)"]
         for runtime in self._unique_runtimes():
             parts.append("")
             parts.append(f"<b>{esc(runtime.engine.account)}</b>")
-            parts.append("<pre>" + esc(runtime.engine.history_text(5)) + "</pre>")
+            parts.append("<pre>" + esc(runtime.engine.history_text(limit)) + "</pre>")
         return "\n".join(parts)
 
     def strategy_text(self) -> str:
-        lines = ["🧠 <b>Strategi aktif</b>", "━━━━━━━━━━━━━━━━"]
+        lines = ["🧠 <b>Strategi</b>", "━━━━━━━━━━━━━━━━"]
         for i, runtime in enumerate(self.runtimes, 1):
             spec = runtime.spec
+            st = runtime.engine.stats()
+            n = st["wins"] + st["losses"]
             limit = "tanpa batas" if spec.max_price >= 1 else f"{spec.max_price:.2f}"
             icon = "✅" if spec.enabled else "⏸️"
             lines.append("")
@@ -1166,28 +1541,36 @@ class Bot:
                 f"🎚 Max odds {limit} · ⚙️ Mode {esc(spec.mode)} · "
                 f"Akun <i>{esc(runtime.engine.account)}</i>"
             )
+            lines.append(
+                f"📈 N {n} · WR {st['win_rate'] * 100:.1f}% · "
+                f"PnL {st['pnl']:+.2f} · ROI {st['roi'] * 100:+.1f}%"
+            )
         lines.append("")
-        lines.append("Toggle: <code>/strategy on|off &lt;nama&gt;</code>")
+        lines.append("Toggle: <code>/strategy on|off &lt;nama&gt;</code> atau tombol di bawah.")
         return "\n".join(lines)
 
-    def toggle_strategy(self, name: str, enabled: bool) -> None:
+    def toggle_strategy(self, name: str, enabled: bool, reply: bool = True) -> bool:
         target = next((rt for rt in self.runtimes if rt.spec.name.lower() == name.lower()), None)
         if target is None:
             matches = [rt for rt in self.runtimes if rt.spec.name.lower().startswith(name.lower())]
             if len(matches) == 1:
                 target = matches[0]
         if target is None:
-            self.tg.send(f"❓ Strategi tidak ditemukan: {esc(name)}\n{self.strategy_text()}")
-            return
+            if reply:
+                self.tg.send(f"❓ Strategi tidak ditemukan: {esc(name)}\n{self.strategy_text()}")
+            return False
         target.spec = replace(target.spec, enabled=enabled)
         try:
             update_strategy_enabled(self.settings_path, target.spec.name, enabled)
         except (OSError, ValueError) as exc:
-            self.tg.send(f"⚠️ Aktif di memori, gagal simpan config: {esc(exc)}")
-            return
-        icon = "▶️" if enabled else "⏸️"
-        state = "diaktifkan" if enabled else "dinonaktifkan"
-        self.tg.send(f"{icon} <b>{esc(target.spec.name)}</b> {state}.")
+            if reply:
+                self.tg.send(f"⚠️ Aktif di memori, gagal simpan config: {esc(exc)}")
+            return False
+        if reply:
+            icon = "▶️" if enabled else "⏸️"
+            state = "diaktifkan" if enabled else "dinonaktifkan"
+            self.tg.send(f"{icon} <b>{esc(target.spec.name)}</b> {state}.")
+        return True
 
     def settings_text(self) -> str:
         cfg = self.cfg
@@ -1249,11 +1632,10 @@ class Bot:
         lines.append("Contoh: <code>/set stake 5</code> · <code>/set skip_alerts off</code>")
         return "\n".join(lines)
 
-    def apply_setting(self, key: str, raw: str) -> None:
+    def _parse_setting(self, key: str, raw: str) -> tuple[tuple[str, str, Any] | None, str]:
         entry = SETTABLE.get(key)
         if entry is None:
-            self.tg.send(f"❓ Setting tidak dikenal: {esc(key)}\n{self.set_text()}")
-            return
+            return None, f"❓ Setting tidak dikenal: {esc(key)}\n{self.set_text()}"
         attr, yaml_key, caster, check = entry
         try:
             if caster is bool:
@@ -1261,20 +1643,53 @@ class Bot:
             else:
                 value = caster(raw)
         except (TypeError, ValueError):
-            self.tg.send(f"⚠️ Nilai tidak valid untuk <code>{esc(key)}</code>: {esc(raw)}")
-            return
+            return None, f"⚠️ Nilai tidak valid untuk <code>{esc(key)}</code>: {esc(raw)}"
         if check is not None and not check(value):
-            self.tg.send(f"⚠️ Nilai di luar batas untuk <code>{esc(key)}</code>: {esc(raw)}")
-            return
+            return None, f"⚠️ Nilai di luar batas untuk <code>{esc(key)}</code>: {esc(raw)}"
+        return (attr, yaml_key, value), ""
+
+    def apply_setting(self, key: str, raw: str, reply: bool = True) -> bool:
+        parsed, error = self._parse_setting(key, raw)
+        if error:
+            if reply:
+                self.tg.send(error)
+            return False
+        assert parsed is not None
+        attr, yaml_key, value = parsed
         setattr(self.cfg, attr, value)
         try:
             update_yaml_scalar(self.settings_path, yaml_key, value)
         except OSError as exc:
-            self.tg.send(f"⚠️ Tersimpan di memori, gagal menulis config.yaml: {esc(exc)}")
+            if reply:
+                self.tg.send(f"⚠️ Tersimpan di memori, gagal menulis config.yaml: {esc(exc)}")
+            return False
+        if reply:
+            self.tg.send(f"✅ <b>{esc(key)}</b> = <code>{esc(value)}</code>")
+        return True
+
+    def request_setting(self, key: str, raw: str) -> None:
+        parsed, error = self._parse_setting(key, raw)
+        if error:
+            self.send_ui(error, self.main_menu())
             return
-        self.tg.send(f"✅ <b>{esc(key)}</b> = <code>{esc(value)}</code>")
+        assert parsed is not None
+        attr, yaml_key, value = parsed
+        old = getattr(self.cfg, attr)
+        self._pending_seq += 1
+        token = str(self._pending_seq)
+        if len(self._pending) > 50:
+            self._pending.clear()
+        self._pending[token] = (key, raw)
+        self.send_ui(
+            "🛠️ <b>Konfirmasi setting</b>\n"
+            f"<code>{esc(key)}</code>: <b>{esc(old)}</b> → <b>{esc(value)}</b>\n"
+            f"YAML: <code>{esc(yaml_key)}</code>\n\n"
+            "Simpan perubahan ini?",
+            self._confirm_menu(f"a:set:{token}", "v:settings"),
+        )
 
     def handle_commands(self) -> None:
+        self.handle_callbacks()
         for chat_id, text in self.tg.poll():
             if self.tg.chat_id and chat_id != self.tg.chat_id:
                 continue  # hanya pemilik bot
@@ -1283,15 +1698,15 @@ class Bot:
             cmd = text.split()[0].lower().split("@")[0]
 
             if cmd in ("/start", "/help"):
-                self.tg.send(self.help_text())
+                self.send_ui(self.help_text(), self.main_menu())
             elif cmd == "/status":
-                self.tg.send(self.status_text())
+                self.send_ui(self.status_text(), self.main_menu())
             elif cmd == "/market":
-                self.tg.send(self.market_text())
+                self.send_ui(self.market_text(), self.main_menu())
             elif cmd == "/balance":
-                self.tg.send(self.balance_text())
+                self.send_ui(self.balance_text(), self.main_menu())
             elif cmd == "/pnl":
-                self.tg.send(self.pnl_text())
+                self.send_ui(self.pnl_text(), self.main_menu())
             elif cmd == "/daily":
                 parts = text.split(maxsplit=1)
                 days = 7
@@ -1300,47 +1715,55 @@ class Bot:
                         days = int(parts[1].strip())
                     except ValueError:
                         days = 7
-                self.tg.send(self.daily_text(days))
+                self.send_ui(self.daily_text(days), self.daily_menu(days))
             elif cmd in ("/leaderboard", "/lb"):
-                self.tg.send(self.leaderboard_text())
+                self.send_ui(self.leaderboard_text(), self.main_menu())
             elif cmd == "/notify":
                 parts = text.split(maxsplit=1)
                 if len(parts) == 1:
-                    self.tg.send(self.notify_text())
+                    self.send_ui(self.notify_text(), self.main_menu())
                 else:
                     self.apply_setting("notify", parts[1].strip())
             elif cmd == "/set":
                 parts = text.split(maxsplit=2)
                 if len(parts) < 3:
-                    self.tg.send(self.set_text())
+                    self.send_ui(self.set_text(), self.main_menu())
                 else:
-                    self.apply_setting(parts[1].strip(), parts[2].strip())
+                    self.request_setting(parts[1].strip(), parts[2].strip())
             elif cmd == "/positions":
-                self.tg.send(self.positions_text())
+                self.send_ui(self.positions_text(), self.positions_menu(10))
             elif cmd == "/reconcile":
-                self.tg.send(self.reconcile_text())
+                self.send_ui(self.reconcile_text(), self.main_menu())
             elif cmd == "/history":
-                self.tg.send(self.history_text())
+                self.send_ui(self.history_text(), self.history_menu(5))
             elif cmd == "/strategy":
                 parts = text.split(maxsplit=2)
                 if len(parts) == 1:
-                    self.tg.send(self.strategy_text())
+                    self.send_ui(self.strategy_text(), self.strategy_menu())
                 elif len(parts) >= 3 and parts[1].lower() in ("on", "off"):
                     self.toggle_strategy(parts[2].strip(), parts[1].lower() == "on")
                 else:
-                    self.tg.send(
-                        "Format: <code>/strategy on|off &lt;nama&gt;</code>\n" + self.strategy_text()
+                    self.send_ui(
+                        "Format: <code>/strategy on|off &lt;nama&gt;</code>\n"
+                        + self.strategy_text(),
+                        self.strategy_menu(),
                     )
             elif cmd == "/settings":
-                self.tg.send(self.settings_text())
+                self.send_ui(self.settings_text(), self.main_menu())
             elif cmd == "/pause":
                 self.paused = True
-                self.tg.send("⏸️ Bot di-pause. Posisi yang sudah ada tetap disettle.")
+                self.send_ui(
+                    "⏸️ Bot di-pause. Posisi yang sudah ada tetap disettle.",
+                    self.main_menu(),
+                )
             elif cmd == "/resume":
                 self.paused = False
-                self.tg.send("▶️ Bot aktif lagi.")
+                self.send_ui("▶️ Bot aktif lagi.", self.main_menu())
             else:
-                self.tg.send(f"❓ Perintah tidak dikenal: {esc(cmd)}\nKirim /help untuk daftar command.")
+                self.send_ui(
+                    f"❓ Perintah tidak dikenal: {esc(cmd)}\nKirim /help untuk daftar command.",
+                    self.main_menu(),
+                )
 
     # -- loop --------------------------------------------------------------
     def run(self, max_ticks: int | None = None) -> None:

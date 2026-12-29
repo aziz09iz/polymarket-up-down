@@ -28,7 +28,7 @@ sebelum mengaktifkannya.
 - **Live (opt-in)** via SDK resmi: order market FAK, guardrail stake / rugi
   harian / jumlah posisi, redeem gasless lewat relayer.
 - **Telegram (HTML + emoji)**: alert entry/skip/settle/error, ringkasan
-  harian, dan command interaktif.
+  harian, command interaktif, dan menu tombol inline (edit pesan di tempat).
 - **Library-friendly**: komponen `feed`, `odds`, `engine`, `notifier` bisa
   di-inject untuk integrasi atau backtest.
 - **Backtest** historis dengan banyak varian dan walk-forward.
@@ -254,6 +254,16 @@ Untuk menghentikan bot: `Ctrl+C` di terminal atau `sudo systemctl stop btc-updow
 (atau `btc-updown-live` untuk unit live)
 (sengaja tidak ada `/stop` dari Telegram). Chat id dideteksi otomatis dari pesan
 terakhir yang masuk; kirim `/start` sekali ke bot.
+
+UI Telegram juga menyediakan tombol inline di bawah setiap command:
+- Navigasi cepat: Status, Balance, PnL, Daily (3/7/14/30 hari), Ranking,
+  Market, Strategy, Settings, History, Positions, Help, Refresh.
+- Aksi yang mengubah state (pause/resume, toggle strategi, `/set`) meminta
+  konfirmasi `✅ Ya` / `❌ Batal` sebelum diterapkan.
+- `History`/`Positions` punya pilihan jumlah baris; waktu ditampilkan dalam WIB.
+- `/status` menampilkan equity, PnL hari ini, filter entry aktif, status
+  kesehatan tick/websocket, dan daftar posisi terbuka.
+- Ringkasan harian menampilkan jumlah sinyal yang di-skip per alasan filter.
 
 ## Persistensi
 

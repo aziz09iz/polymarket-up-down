@@ -51,6 +51,69 @@ class TestTelegramQueue(unittest.TestCase):
         self.assertEqual(calls[-1], ("getUpdates", {"offset": 43, "timeout": 0}))
 
 
+class TestInlineUI(unittest.TestCase):
+    def test_poll_callbacks_drains_queue(self):
+        tg = Telegram("token")
+        tg._callbacks.put(("1", "v:status", 10, "cb1"))
+        self.assertEqual(tg.poll_callbacks(), [("1", "v:status", 10, "cb1")])
+        self.assertEqual(tg.poll_callbacks(), [])
+
+    def test_send_with_inline_keyboard(self):
+        tg = Telegram("token")
+        tg.chat_id = "42"
+        calls = []
+        tg._call = lambda method, payload, timeout=30: calls.append((method, payload)) or {"ok": True}
+        markup = {"inline_keyboard": [[{"text": "Status", "callback_data": "v:status"}]]}
+        self.assertTrue(tg.send("halo", reply_markup=markup))
+        self.assertEqual(calls[0][0], "sendMessage")
+        self.assertEqual(json.loads(calls[0][1]["reply_markup"]), markup)
+
+    def test_edit_message_and_answer_callback(self):
+        tg = Telegram("token")
+        tg.chat_id = "42"
+        calls = []
+        tg._call = lambda method, payload, timeout=30: calls.append((method, payload)) or {"ok": True}
+        markup = {"inline_keyboard": [[{"text": "Ya", "callback_data": "a:do_pause"}]]}
+        self.assertTrue(tg.edit("baru", 99, reply_markup=markup))
+        self.assertEqual(calls[-1][0], "editMessageText")
+        self.assertEqual(calls[-1][1]["message_id"], 99)
+        self.assertEqual(json.loads(calls[-1][1]["reply_markup"]), markup)
+        self.assertTrue(tg.answer_callback("cb1", "ok"))
+        self.assertEqual(calls[-1][0], "answerCallbackQuery")
+        self.assertEqual(calls[-1][1]["callback_query_id"], "cb1")
+
+    def test_listen_routes_callback_query(self):
+        tg = Telegram("token")
+
+        def fake_call(method, payload, timeout=30):
+            tg._listener_stop.set()
+            return {
+                "result": [
+                    {
+                        "update_id": 5,
+                        "callback_query": {
+                            "id": "cb",
+                            "data": "v:status",
+                            "message": {"chat": {"id": 7}, "message_id": 9},
+                        },
+                    }
+                ]
+            }
+
+        tg._call = fake_call
+        tg._listen(0)
+        self.assertEqual(tg.poll_callbacks(), [("7", "v:status", 9, "cb")])
+
+    def test_edit_not_modified_is_success(self):
+        tg = Telegram("token")
+        tg.chat_id = "42"
+        tg._call = lambda method, payload, timeout=30: {
+            "ok": False,
+            "description": "Bad Request: message is not modified",
+        }
+        self.assertTrue(tg.edit("sama", 1))
+
+
 class TestChunks(unittest.TestCase):
     def test_short_message_is_one_chunk(self):
         self.assertEqual(list(_chunks("a\nb", 100)), ["a\nb"])
