@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from .strategy import DEFAULT_STRATEGIES, StrategySpec
+from .strategy import DEFAULT_STRATEGIES, EntryFilters, StrategySpec
 
 DEFAULT_CONFIG_PATH = Path.cwd() / "config.yaml"
 DEFAULT_ENV_FILE = Path.cwd() / ".env"
@@ -65,6 +65,35 @@ def _int(value, default: int) -> int:
     except (TypeError, ValueError):
         return default
 
+def _opt_float(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _hours_utc(value) -> tuple[int, ...]:
+    """Normalisasi daftar jam UTC (list YAML atau string dipisah koma)."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        items = [x.strip() for x in value.split(",")]
+    elif isinstance(value, (list, tuple, set)):
+        items = list(value)
+    else:
+        return ()
+    hours = set()
+    for item in items:
+        try:
+            hour = int(item)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= hour <= 23:
+            hours.add(hour)
+    return tuple(sorted(hours))
+
 
 # -- model -----------------------------------------------------------------
 @dataclass
@@ -87,6 +116,7 @@ class Config:
     strategy_specs: tuple[StrategySpec, ...] = DEFAULT_STRATEGIES
 
     # Trading
+    entry_filters: EntryFilters = EntryFilters()
     entry_cutoff_seconds: int = 30
     settle_fallback_seconds: int = 600
     paper_fallback: bool = True  # akun paper boleh settle pakai spot kalau Gamma telat
@@ -169,6 +199,14 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         db_path=str(paper.get("db_path") or "data/paper.db"),
         # `strategies: []` eksplisit berarti kosong; key yang tidak ada = default.
         strategy_specs=tuple(specs) if raw_specs is not None else DEFAULT_STRATEGIES,
+        entry_filters=EntryFilters(
+            min_price=_float(trading.get("min_entry_price"), 0.0),
+            skip_price_min=_opt_float(trading.get("skip_price_min")),
+            skip_price_max=_opt_float(trading.get("skip_price_max")),
+            blocked_hours_utc=_hours_utc(trading.get("blocked_hours_utc")),
+            pattern_bb_pos_min=_opt_float(trading.get("pattern_bb_pos_min")),
+            pattern_bb_pos_max=_opt_float(trading.get("pattern_bb_pos_max")),
+        ),
         entry_cutoff_seconds=_int(trading.get("entry_cutoff_seconds"), 30),
         settle_fallback_seconds=_int(trading.get("settle_fallback_seconds"), 600),
         paper_fallback=_as_bool(trading.get("paper_fallback"), True),

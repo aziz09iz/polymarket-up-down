@@ -2,6 +2,7 @@
 
 import time
 import unittest
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from btc_updown.bot import Bot, StrategyRuntime
@@ -9,7 +10,7 @@ from btc_updown.cli import MockFeed, MockOdds
 from btc_updown.config import Config
 from btc_updown.engine import PaperEngine
 from btc_updown.models import Candle, Market
-from btc_updown.strategy import Decision, StrategySpec
+from btc_updown.strategy import Decision, EntryFilters, StrategySpec
 
 
 class QuietTelegram:
@@ -134,6 +135,61 @@ class TestBotFlow(unittest.TestCase):
         self.assertIsNone(self.engine.position_for(market.slug))
         self.assertEqual(self.engine.balance(), 1000.0)
         self.assertTrue(any("SKIP" in m for m in self.tg.messages))
+
+    def test_entry_filter_blocks_odds_band(self):
+        market = make_market()
+        tg = QuietTelegram()
+        rt = make_runtime()
+        bot = Bot(
+            Config(entry_filters=EntryFilters(skip_price_min=0.55, skip_price_max=0.65)),
+            feed=MockFeed(), tg=tg, runtimes=[rt],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.57, "Down": 0.43}),
+        )
+        bot.tick()
+        self.assertIsNone(rt.engine.position_for(market.slug))
+        self.assertEqual(rt.engine.balance(), 1000.0)
+        self.assertTrue(any("zona rugi" in m for m in tg.messages))
+
+    def test_entry_filter_blocks_hour_utc(self):
+        fixed = int(datetime(2026, 12, 29, 16, 30, tzinfo=UTC).timestamp())
+        closes = [100.0 + (0.2 if i % 2 else -0.2) for i in range(24)] + [105.0]
+
+        class FixedFeed:
+            websocket_active = False
+
+            def __init__(self):
+                self.candles = [
+                    Candle(fixed - 60 * (len(closes) - i), c, c, c, c)
+                    for i, c in enumerate(closes)
+                ]
+
+            def get_candles(self, limit=120):
+                return self.candles
+
+            def closed_candles(self, limit=120):
+                return self.candles
+
+            def stop(self):
+                pass
+
+        market = make_market(
+            slug="btc-updown-5m-1767009600",
+            start_ts=fixed - 60,
+            end_ts=fixed + 240,
+        )
+        tg = QuietTelegram()
+        rt = make_runtime()
+        bot = Bot(
+            Config(entry_filters=EntryFilters(blocked_hours_utc=(16, 17, 18, 19))),
+            feed=FixedFeed(), tg=tg, runtimes=[rt],
+            market_fn=lambda slug: market, clock=lambda: fixed,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()
+        self.assertIsNone(rt.engine.position_for(market.slug))
+        self.assertEqual(rt.engine.balance(), 1000.0)
+        self.assertTrue(any("UTC diblokir" in m for m in tg.messages))
 
     def test_no_entry_in_last_seconds(self):
         market = make_market(end_ts=int(time.time()) + 10)

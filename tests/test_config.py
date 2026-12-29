@@ -158,6 +158,33 @@ class TestConfigYaml(unittest.TestCase):
         self.assertEqual((a.mode, a.pattern, a.reverse, a.max_price), ("candle-pattern", "hammer", False, 0.60))
         self.assertEqual((b.pattern, b.reverse), ("three_outside_down", True))
 
+    def test_entry_filters_from_yaml(self):
+        path = Path(self.tmp.name) / "filters.yaml"
+        path.write_text(
+            "strategies:\n"
+            "  - name: A\n"
+            "trading:\n"
+            "  min_entry_price: 0.35\n"
+            "  skip_price_min: 0.55\n"
+            "  skip_price_max: 0.65\n"
+            "  blocked_hours_utc: [16, 17, 18, 19]\n"
+            "  pattern_bb_pos_min: -0.25\n"
+            "  pattern_bb_pos_max: 0.0\n"
+        )
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        f = cfg.entry_filters
+        self.assertEqual(f.min_price, 0.35)
+        self.assertEqual((f.skip_price_min, f.skip_price_max), (0.55, 0.65))
+        self.assertEqual(f.blocked_hours_utc, (16, 17, 18, 19))
+        self.assertEqual((f.pattern_bb_pos_min, f.pattern_bb_pos_max), (-0.25, 0.0))
+
+    def test_blocked_hours_accepts_csv_string(self):
+        path = Path(self.tmp.name) / "hours.yaml"
+        path.write_text("trading:\n  blocked_hours_utc: '16, 17, 99, x'\n")
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        self.assertEqual(cfg.entry_filters.blocked_hours_utc, (16, 17))
+
+
     def test_update_env_value_updates_and_appends(self):
         from btc_updown.config import update_env_value
 

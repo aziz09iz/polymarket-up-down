@@ -74,11 +74,17 @@ market**. Semua keputusan memakai candle 1m yang sudah **closed**, lalu difilter
 
 ### Yang aktif sekarang
 
-`config.yaml`:
+`config.yaml` (4 strategi dengan PnL paper positif; 7 strategi lain dihapus 29 Des 2026):
 
-- **`BB20x2 60c`** - `breakout`, BB 20 / 2σ, max odds 60¢ (`enabled: true`).
-- **`RSI5 mom 60c`** - `rsi-momentum`, RSI 5, threshold 30/70, max odds 60¢
-  (`enabled: true`).
+- **`BB-RSI confirm RSI14 nolim`** - `bb-rsi-confirm`, BB 20 / 2σ, RSI 14, tanpa batas odds.
+- **`Squeeze20 break nolim`** - `squeeze-break`, BB 20 / 2σ, tanpa batas odds.
+- **`ShootingStar Down 60c`** - pola `shooting_star`, max odds 60¢.
+- **`BullHarami Up 60c`** - pola `bullish_harami`, max odds 60¢.
+
+Filter entry global di section `trading` (`min_entry_price: 0.35`,
+`skip_price_min/max: 0.55/0.65`, `blocked_hours_utc: [16, 17, 18, 19]`,
+`pattern_bb_pos_min/max: -0.25/0.0`) memblokir entry yang secara historis rugi.
+Semua strategi paper_only; live tetap butuh `--live`.
 
 Bot menjalankan semua strategi yang `enabled: true`. Di live, tiap strategi punya
 **akun ledger sendiri** (atribusi PnL per strategi) dengan modal dialokasikan
@@ -201,6 +207,10 @@ Dua file, dipisah jelas:
 | `paper.db_path` | `data/paper.db` | Ledger SQLite |
 | `strategies` | 2 strategi | Daftar strategi (satu akun per item) |
 | `trading.entry_cutoff_seconds` | `30` | Jangan entry sedekat ini ke akhir market (`/set cutoff`) |
+| `trading.min_entry_price` | `0` | Batas bawah odds ask entry (config sekarang `0.35`) |
+| `trading.skip_price_min` / `skip_price_max` | – | Rentang odds yang dilewati (config sekarang `0.55`–`0.65`) |
+| `trading.blocked_hours_utc` | – | Jam UTC yang tidak boleh entry (config sekarang `[16, 17, 18, 19]`) |
+| `trading.pattern_bb_pos_min` / `pattern_bb_pos_max` | – | Zona `bb_pos` yang dilewati untuk `candle-pattern` (config sekarang `-0.25`–`0.0`) |
 | `trading.settle_fallback_seconds` | `600` | Tunggu sebelum settle fallback |
 | `trading.paper_fallback` | `true` | Akun paper boleh settle pakai spot kalau Gamma telat (live selalu menunggu resmi) |
 | `market.price_provider` | `binance` | Provider harga utama |

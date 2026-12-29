@@ -3,7 +3,7 @@
 import unittest
 
 from btc_updown.models import DOWN, UP, Candle
-from btc_updown.strategy import DEFAULT_STRATEGIES, evaluate, parse_strategies
+from btc_updown.strategy import DEFAULT_STRATEGIES, EntryFilters, evaluate, parse_strategies
 
 FLAT = [100.0] * 19
 
@@ -320,6 +320,48 @@ class TestCandlePatternMode(unittest.TestCase):
         d = self.evaluate_pattern(ask_for=odds({"Up": 0.61, "Down": 0.40}))
         self.assertEqual(d.action, "skip")
         self.assertIn("> batas", d.reason)
+
+
+class TestEntryFilters(unittest.TestCase):
+    def test_default_allows_everything(self):
+        f = EntryFilters()
+        self.assertEqual(f.check(ask=0.01, hour_utc=16, mode="breakout"), "")
+        self.assertEqual(f.label(), "tanpa filter tambahan")
+
+    def test_price_floor_and_skip_band(self):
+        f = EntryFilters(min_price=0.35, skip_price_min=0.55, skip_price_max=0.65)
+        self.assertIn("batas bawah", f.check(ask=0.34, hour_utc=10, mode="breakout"))
+        self.assertEqual(f.check(ask=0.35, hour_utc=10, mode="breakout"), "")
+        self.assertEqual(f.check(ask=0.54, hour_utc=10, mode="breakout"), "")
+        self.assertIn("zona rugi", f.check(ask=0.55, hour_utc=10, mode="breakout"))
+        self.assertIn("zona rugi", f.check(ask=0.64, hour_utc=10, mode="breakout"))
+        self.assertEqual(f.check(ask=0.65, hour_utc=10, mode="breakout"), "")
+
+    def test_blocked_hours_utc(self):
+        f = EntryFilters(blocked_hours_utc=(16, 17, 18, 19))
+        self.assertIn("16:00 UTC", f.check(ask=0.50, hour_utc=16, mode="breakout"))
+        self.assertIn("19:00 UTC", f.check(ask=0.50, hour_utc=19, mode="breakout"))
+        self.assertEqual(f.check(ask=0.50, hour_utc=15, mode="breakout"), "")
+        self.assertEqual(f.check(ask=0.50, hour_utc=20, mode="breakout"), "")
+
+    def test_pattern_bb_pos_zone_only_for_patterns(self):
+        f = EntryFilters(pattern_bb_pos_min=-0.25, pattern_bb_pos_max=0.0)
+        kwargs = dict(
+            ask=0.50, hour_utc=10, close=99.5, mid=100.0, upper=102.0, lower=98.0
+        )
+        self.assertIn("bb_pos", f.check(mode="candle-pattern", **kwargs))
+        self.assertEqual(f.check(mode="breakout", **kwargs), "")
+        # bb_pos = +0.25 -> lolos; bb_pos = -0.25 -> kena (batas bawah inklusif)
+        self.assertEqual(
+            f.check(mode="candle-pattern", ask=0.50, hour_utc=10,
+                    close=100.5, mid=100.0, upper=102.0, lower=98.0),
+            "",
+        )
+        self.assertIn(
+            "bb_pos",
+            f.check(mode="candle-pattern", ask=0.50, hour_utc=10,
+                    close=99.5, mid=100.0, upper=102.0, lower=98.0),
+        )
 
 
 if __name__ == "__main__":

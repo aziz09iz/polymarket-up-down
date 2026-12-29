@@ -60,6 +60,83 @@ class StrategySpec:
     reverse: bool = False
 
 
+@dataclass(frozen=True)
+class EntryFilters:
+    """Filter entry global (harga, jam UTC, dan posisi Bollinger untuk pola).
+
+    Dibaca dari section ``trading`` di config.yaml dan dicek setelah sinyal
+    strategi lolos. Semua default off supaya pemanggil library/test tetap
+    berperilaku sama.
+    """
+
+    min_price: float = 0.0
+    skip_price_min: float | None = None
+    skip_price_max: float | None = None
+    blocked_hours_utc: tuple[int, ...] = ()
+    pattern_bb_pos_min: float | None = None
+    pattern_bb_pos_max: float | None = None
+
+    def check(
+        self,
+        *,
+        ask: float,
+        hour_utc: int,
+        mode: str,
+        close: float | None = None,
+        mid: float | None = None,
+        upper: float | None = None,
+        lower: float | None = None,
+    ) -> str:
+        """Kembalikan alasan skip, atau string kosong kalau entry boleh."""
+        if ask < self.min_price:
+            return f"odds {ask:.2f} < batas bawah {self.min_price:.2f}"
+        if (
+            self.skip_price_min is not None
+            and self.skip_price_max is not None
+            and self.skip_price_min <= ask < self.skip_price_max
+        ):
+            return (
+                f"odds {ask:.2f} di zona rugi "
+                f"{self.skip_price_min:.2f}-{self.skip_price_max:.2f}"
+            )
+        if hour_utc in self.blocked_hours_utc:
+            return f"jam {hour_utc:02d}:00 UTC diblokir"
+        if (
+            mode == "candle-pattern"
+            and self.pattern_bb_pos_min is not None
+            and self.pattern_bb_pos_max is not None
+            and close is not None
+            and mid is not None
+            and upper is not None
+            and lower is not None
+            and upper != lower
+        ):
+            bb_pos = (close - mid) / (upper - lower)
+            if self.pattern_bb_pos_min <= bb_pos < self.pattern_bb_pos_max:
+                return (
+                    f"pola di bb_pos {bb_pos:+.2f} "
+                    f"(zona {self.pattern_bb_pos_min:+.2f}..{self.pattern_bb_pos_max:+.2f})"
+                )
+        return ""
+
+    def label(self) -> str:
+        """Ringkasan singkat untuk log/status."""
+        parts = []
+        if self.min_price > 0:
+            parts.append(f"odds >= {self.min_price:.2f}")
+        if self.skip_price_min is not None and self.skip_price_max is not None:
+            parts.append(f"skip {self.skip_price_min:.2f}-{self.skip_price_max:.2f}")
+        if self.blocked_hours_utc:
+            parts.append(
+                "skip jam " + ",".join(f"{h:02d}" for h in self.blocked_hours_utc) + " UTC"
+            )
+        if self.pattern_bb_pos_min is not None and self.pattern_bb_pos_max is not None:
+            parts.append(
+                f"pola bb_pos {self.pattern_bb_pos_min:+.2f}..{self.pattern_bb_pos_max:+.2f}"
+            )
+        return " · ".join(parts) if parts else "tanpa filter tambahan"
+
+
 MODES = (
     "breakout", "reversal", "always-up", "always-down", "follow", "fade",
     "rsi-reversal", "rsi-momentum",

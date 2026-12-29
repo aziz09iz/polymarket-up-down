@@ -315,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     bot.log(
         f"mulai · paper only · {len(bot.runtimes)} akun · stake {money(cfg.stake)} · "
         f"strategi: {', '.join(f'{r.spec.name} ({r.spec.max_price:.2f})' for r in bot.runtimes)} · "
+        f"filter: {cfg.entry_filters.label()} · "
         f"websocket={cfg.prefer_websocket} · telegram={'on' if tg.enabled else 'off'}"
     )
     try:

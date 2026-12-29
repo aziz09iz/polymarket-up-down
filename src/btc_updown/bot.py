@@ -5,6 +5,7 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from .config import (
@@ -526,6 +527,22 @@ class Bot:
         tick = float(getattr(book, "tick_size", 0.01) or 0.01)
         return ask, tick, depth
 
+    def entry_filter_reason(self, runtime, decision, ask, hour_utc: int | None = None) -> str:
+        """Alasan entry diblokir filter global (kosong = boleh lanjut)."""
+        if ask is None:
+            return "odds tidak tersedia"
+        if hour_utc is None:
+            hour_utc = datetime.fromtimestamp(self.clock(), UTC).hour
+        return self.cfg.entry_filters.check(
+            ask=ask,
+            hour_utc=hour_utc,
+            mode=runtime.spec.mode,
+            close=decision.close,
+            mid=decision.mid,
+            upper=decision.upper,
+            lower=decision.lower,
+        )
+
     def enter(self, runtime: StrategyRuntime, market: Market, candle: Candle, decision) -> None:
         token = market.token_for(decision.side)
         stake = runtime.engine.entry_stake(self.cfg.stake)
@@ -540,6 +557,12 @@ class Bot:
                     self.log(
                         f"[{runtime.spec.name}] entry batal setelah {latency:g}s: "
                         f"ask {fresh} ({src})"
+                    )
+                    return
+                blocked = self.entry_filter_reason(runtime, decision, fresh)
+                if blocked:
+                    self.log(
+                        f"[{runtime.spec.name}] entry batal setelah {latency:g}s: {blocked}"
                     )
                     return
                 decision = replace(decision, ask=fresh)
@@ -576,6 +599,11 @@ class Bot:
                             f"[{runtime.spec.name}] entry batal: depth {depth:.2f} < {need:.2f}"
                         )
                         return
+
+        blocked = self.entry_filter_reason(runtime, decision, decision.ask)
+        if blocked:
+            self.log(f"[{runtime.spec.name}] entry batal: {blocked}")
+            return
 
         tick = market.tick_size
         if tick is None and hasattr(self.odds, "tick_for"):
@@ -676,6 +704,7 @@ class Bot:
 
         skips: dict[tuple[str, str], list[tuple[str, str, float | None]]] = {}
         elapsed_frac = self.market_elapsed_frac(market, candles[-1].ts + 60)
+        hour_utc = datetime.fromtimestamp(now, UTC).hour
         for runtime in self.runtimes:
             if not runtime.spec.enabled:
                 continue
@@ -703,7 +732,14 @@ class Bot:
                     f"-> {decision.action} {decision.side or ''} {decision.reason}"
                 )
             if decision.action == "enter":
-                self.enter(runtime, market, candles[-1], decision)
+                blocked = self.entry_filter_reason(runtime, decision, decision.ask, hour_utc)
+                if blocked:
+                    self.log(f"[{runtime.spec.name}] skip filter: {blocked}")
+                    skips.setdefault((market.slug, decision.side or ""), []).append(
+                        (runtime.spec.name, blocked, decision.ask)
+                    )
+                else:
+                    self.enter(runtime, market, candles[-1], decision)
             elif decision.action == "skip":
                 skips.setdefault((market.slug, decision.side or ""), []).append(
                     (runtime.spec.name, decision.reason, decision.ask)
@@ -1171,6 +1207,7 @@ class Bot:
             "\n"
             "⏱ <b>Runtime</b>\n"
             f"Poll {cfg.poll_seconds:g}s · cutoff entry {cfg.entry_cutoff_seconds}s\n"
+            f"Filter entry: {esc(cfg.entry_filters.label())}\n"
             f"WebSocket {'on' if cfg.prefer_websocket else 'off'} · stale {cfg.ws_stale_seconds:g}s\n"
             f"Price provider {esc(cfg.price_provider)}\n"
             "\n"

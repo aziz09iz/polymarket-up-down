@@ -16,8 +16,13 @@ paper:
   db_path: data/paper.db
 
 # Satu akun paper per strategi. Kosong = tidak ada strategi yang dijalankan.
+# Dipangkas 29 Des 2026: hanya 4 strategi dengan PnL paper positif yang dipakai.
+# Dihapus dari config (PnL paper 21-29 Des, N=1.671): RSI7 mom 60c -$111.42,
+# Hammer Up 60c -$85.90, DarkCloud Down 60c -$128.26, Gravestone Down 60c
+# -$29.27, Dragonfly Up 60c -$4.47, BearHarami Down 60c -$9.20,
+# ThreeOutsideDown Rev 60c -$15.65.
 strategies:
-  # Terbaik di validasi book recorder: ROI +11.3%, t=3.15, CI-low +4.3%.
+  # Paper: +$27.58, N=209, WR 78.9%.
   - name: BB-RSI confirm RSI14 nolim
     mode: bb-rsi-confirm
     period: 20
@@ -28,7 +33,7 @@ strategies:
     rsi_period: 14
     paper_only: true
     enabled: true
-  # Peringkat 2: ROI +7.2%, t=1.97.
+  # Paper: +$77.94, N=410, WR 80.0%.
   - name: Squeeze20 break nolim
     mode: squeeze-break
     period: 20
@@ -36,89 +41,36 @@ strategies:
     max_price: 1.01
     paper_only: true
     enabled: true
-  # Varian RSI murni terbaik (t=-0.10) - pembanding, bukan kandidat.
-  # Dinonaktifkan 28 Des 2026: paper -11.1% (N=450) dan backtest BTC -2.3% (t=-0.27).
-  - name: RSI7 mom 60c
-    mode: rsi-momentum
-    period: 7
-    mult: 2.0
-    max_price: 0.60
-    low: 30
-    high: 70
-    rsi_period: 7
-    paper_only: true
-    enabled: false
-
-  # --- Kandidat pola candlestick (paper, riset 22 Des 2026) ---
-  # Pola dihitung dari candle 5m (agregasi 1m Binance) yang berakhir tepat
-  # saat market mulai. Semua paper_only dan dibatasi ask <= 0.60 karena
-  # bucket ask >= 0.60 di book recorder ROI -9.6% (t=-2.17) dan bucket
-  # 0.30-0.60 jauh lebih baik. Belum ada yang tervalidasi signifikan di
-  # book (3 hari); ini uji forward sambil menunggu data recorder bertambah.
-  # Hammer Up: 9y open/close +1.17pp (z=+4.02), 3y TWAP proxy +7.69pp (z=+15.11).
-  # Dinonaktifkan 28 Des 2026: paper -10.6% (N=36) dan backtest BTC -16.8% (t=-1.16).
-  - name: Hammer Up 60c
-    mode: candle-pattern
-    pattern: hammer
-    max_price: 0.60
-    paper_only: true
-    enabled: false
-  # Shooting Star Down: 9y +1.44pp (z=+4.75), 3y TWAP proxy +9.07pp (z=+17.11).
+  # Paper: +$77.04, N=45, WR 62.2%.
   - name: ShootingStar Down 60c
     mode: candle-pattern
     pattern: shooting_star
     max_price: 0.60
     paper_only: true
     enabled: true
-  # Gravestone Doji Down: 9y +1.19pp (z=+2.50), 3y TWAP proxy +8.96pp (z=+10.84).
-  - name: Gravestone Down 60c
-    mode: candle-pattern
-    pattern: gravestone_doji
-    max_price: 0.60
-    paper_only: true
-    enabled: true
-  # Dragonfly Doji Up: 9y +0.93pp (z=+1.98), 3y TWAP proxy +8.22pp (z=+10.20).
-  - name: Dragonfly Up 60c
-    mode: candle-pattern
-    pattern: dragonfly_doji
-    max_price: 0.60
-    paper_only: true
-    enabled: true
-  # Bullish Harami Up: 9y +0.65pp (z=+3.89), 3y TWAP proxy +2.66pp (z=+9.39).
+  # Paper: +$68.58, N=174, WR 52.3%.
   - name: BullHarami Up 60c
     mode: candle-pattern
     pattern: bullish_harami
     max_price: 0.60
     paper_only: true
     enabled: true
-  # Bearish Harami Down: 9y +0.65pp (z=+3.86), 3y TWAP proxy +2.76pp (z=+9.64).
-  - name: BearHarami Down 60c
-    mode: candle-pattern
-    pattern: bearish_harami
-    max_price: 0.60
-    paper_only: true
-    enabled: true
-  # Dark Cloud Cover Down: 9y +0.60pp (z=+2.28), 3y TWAP proxy +4.38pp (z=+9.58).
-  # Dinonaktifkan 28 Des 2026: paper -12.8% (N=70) dan backtest BTC -9.6% (t=-0.85).
-  - name: DarkCloud Down 60c
-    mode: candle-pattern
-    pattern: dark_cloud_cover
-    max_price: 0.60
-    paper_only: true
-    enabled: false
-  # Kandidat mean reversion: beli Up setelah three_outside_down (nominal Down).
-  # Book 3 hari: N=33 WR 72.7% ROI +39.4% t=+2.45 tapi TWAP proxy 3y 48.4%
-  # dan belum lolos koreksi multiple-testing -> khusus uji forward.
-  - name: ThreeOutsideDown Rev 60c
-    mode: candle-pattern
-    pattern: three_outside_down
-    reverse: true
-    max_price: 0.60
-    paper_only: true
-    enabled: true
 
 trading:
   entry_cutoff_seconds: 30
+  # Filter entry global dari analisa 1.671 trade paper (21-29 Des 2026):
+  # - odds < 0.35: WR 10.5% vs implied 30.9%, PnL -$401.77 (N=57)
+  # - odds 0.55-0.65: WR 52.3% vs implied 57.7%, PnL -$521.02 (N=459)
+  # - jam 16-19 UTC: WR 48.6% vs implied 55.5%, PnL -$426.83 (N=253)
+  # - pola candle saat bb_pos [-0.25, 0): PnL -$335.51 (N=215)
+  # Simulasi 4 strategi tersisa dengan filter ini: N=539, PnL +$431.46,
+  # ROI +8.00%, t=2.95, CI-low +2.69% (in-sample, belum uji forward).
+  min_entry_price: 0.35
+  skip_price_min: 0.55
+  skip_price_max: 0.65
+  blocked_hours_utc: [16, 17, 18, 19]
+  pattern_bb_pos_min: -0.25
+  pattern_bb_pos_max: 0.0
   settle_fallback_seconds: 600
   # Paper jujur: hanya settle dari resolusi resmi (jangan menebak dari spot).
   paper_fallback: false
