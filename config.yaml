@@ -66,6 +66,11 @@ trading:
   # Simulasi 4 strategi tersisa dengan filter ini: N=539, PnL +$431.46,
   # ROI +8.00%, t=2.95, CI-low +2.69% (in-sample, belum uji forward).
   min_entry_price: 0.35
+  # Cap odds atas (30 Des 2026): odds >= 0.90 sangat asimetris (menang
+  # +$0.01..+$1, kalah -$10). Data paper baru: #86 @0.946 dan #87 @0.921
+  # kalah (-$20.07); backup 1.758 trade: band 0.90-0.95 hanya +$9.61 dgn 3
+  # loss, odds >=0.95 +$19.74 dgn 1 loss. Entry di atas 0.90 diblokir.
+  max_entry_price: 0.90
   skip_price_min: 0.55
   skip_price_max: 0.65
   blocked_hours_utc: [16, 17, 18, 19]

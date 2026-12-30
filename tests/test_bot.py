@@ -176,6 +176,28 @@ class TestBotFlow(unittest.TestCase):
         self.assertEqual(rt.engine.balance(), 1000.0)
         self.assertTrue(any("zona rugi" in m for m in tg.messages))
 
+    def test_entry_filter_blocks_high_odds(self):
+        market = make_market()
+        tg = QuietTelegram()
+        rt = make_runtime("nolim", 1.01)
+        bot = Bot(
+            Config(entry_filters=EntryFilters(min_price=0.35, max_price=0.90)),
+            feed=MockFeed(), tg=tg, runtimes=[rt],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.999, "Down": 0.001}),
+        )
+        bot.tick()
+        self.assertIsNone(rt.engine.position_for(market.slug))
+        self.assertEqual(rt.engine.balance(), 1000.0)
+        self.assertTrue(any("batas maksimum" in m for m in tg.messages))
+
+    def test_skip_category_upper_cap(self):
+        from btc_updown.bot import skip_category
+
+        self.assertEqual(
+            skip_category("odds 0.99 di atas batas maksimum 0.90"), "odds > batas atas"
+        )
+
     def test_entry_filter_blocks_hour_utc(self):
         fixed = int(datetime(2026, 12, 29, 16, 30, tzinfo=UTC).timestamp())
         closes = [100.0 + (0.2 if i % 2 else -0.2) for i in range(24)] + [105.0]

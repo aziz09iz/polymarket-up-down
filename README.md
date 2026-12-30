@@ -208,6 +208,7 @@ Dua file, dipisah jelas:
 | `strategies` | 2 strategi | Daftar strategi (satu akun per item) |
 | `trading.entry_cutoff_seconds` | `30` | Jangan entry sedekat ini ke akhir market (`/set cutoff`) |
 | `trading.min_entry_price` | `0` | Batas bawah odds ask entry (config sekarang `0.35`) |
+| `trading.max_entry_price` | – | Batas atas odds ask entry (config sekarang `0.90`): blokir entry berisiko asimetris (menang tipis, kalah penuh `-$10`) |
 | `trading.skip_price_min` / `skip_price_max` | – | Rentang odds yang dilewati (config sekarang `0.55`–`0.65`) |
 | `trading.blocked_hours_utc` | – | Jam UTC yang tidak boleh entry (config sekarang `[16, 17, 18, 19]`) |
 | `trading.pattern_bb_pos_min` / `pattern_bb_pos_max` | – | Zona `bb_pos` yang dilewati untuk `candle-pattern` (config sekarang `-0.25`–`0.0`) |

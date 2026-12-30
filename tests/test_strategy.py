@@ -337,6 +337,18 @@ class TestEntryFilters(unittest.TestCase):
         self.assertIn("zona rugi", f.check(ask=0.64, hour_utc=10, mode="breakout"))
         self.assertEqual(f.check(ask=0.65, hour_utc=10, mode="breakout"), "")
 
+    def test_price_ceiling_blocks_high_odds(self):
+        f = EntryFilters(min_price=0.35, max_price=0.90)
+        self.assertEqual(f.check(ask=0.90, hour_utc=10, mode="breakout"), "")
+        self.assertEqual(f.check(ask=0.35, hour_utc=10, mode="breakout"), "")
+        self.assertIn("batas maksimum", f.check(ask=0.901, hour_utc=10, mode="breakout"))
+        self.assertIn("batas maksimum", f.check(ask=0.999, hour_utc=10, mode="breakout"))
+        self.assertIn("odds 0.35-0.90", f.label())
+
+    def test_label_variants_with_max_price(self):
+        self.assertEqual(EntryFilters(max_price=0.90).label(), "odds <= 0.90")
+        self.assertIn("odds 0.35-0.90", EntryFilters(min_price=0.35, max_price=0.90).label())
+
     def test_blocked_hours_utc(self):
         f = EntryFilters(blocked_hours_utc=(16, 17, 18, 19))
         self.assertIn("16:00 UTC", f.check(ask=0.50, hour_utc=16, mode="breakout"))

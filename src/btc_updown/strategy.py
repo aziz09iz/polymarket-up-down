@@ -70,6 +70,7 @@ class EntryFilters:
     """
 
     min_price: float = 0.0
+    max_price: float | None = None
     skip_price_min: float | None = None
     skip_price_max: float | None = None
     blocked_hours_utc: tuple[int, ...] = ()
@@ -90,6 +91,8 @@ class EntryFilters:
         """Kembalikan alasan skip, atau string kosong kalau entry boleh."""
         if ask < self.min_price:
             return f"odds {ask:.2f} < batas bawah {self.min_price:.2f}"
+        if self.max_price is not None and ask > self.max_price:
+            return f"odds {ask:.2f} di atas batas maksimum {self.max_price:.2f}"
         if (
             self.skip_price_min is not None
             and self.skip_price_max is not None
@@ -122,8 +125,12 @@ class EntryFilters:
     def label(self) -> str:
         """Ringkasan singkat untuk log/status."""
         parts = []
-        if self.min_price > 0:
+        if self.min_price > 0 and self.max_price is not None:
+            parts.append(f"odds {self.min_price:.2f}-{self.max_price:.2f}")
+        elif self.min_price > 0:
             parts.append(f"odds >= {self.min_price:.2f}")
+        elif self.max_price is not None:
+            parts.append(f"odds <= {self.max_price:.2f}")
         if self.skip_price_min is not None and self.skip_price_max is not None:
             parts.append(f"skip {self.skip_price_min:.2f}-{self.skip_price_max:.2f}")
         if self.blocked_hours_utc:

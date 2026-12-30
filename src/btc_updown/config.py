@@ -201,6 +201,7 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         strategy_specs=tuple(specs) if raw_specs is not None else DEFAULT_STRATEGIES,
         entry_filters=EntryFilters(
             min_price=_float(trading.get("min_entry_price"), 0.0),
+            max_price=_opt_float(trading.get("max_entry_price")),
             skip_price_min=_opt_float(trading.get("skip_price_min")),
             skip_price_max=_opt_float(trading.get("skip_price_max")),
             blocked_hours_utc=_hours_utc(trading.get("blocked_hours_utc")),

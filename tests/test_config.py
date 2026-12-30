@@ -165,6 +165,7 @@ class TestConfigYaml(unittest.TestCase):
             "  - name: A\n"
             "trading:\n"
             "  min_entry_price: 0.35\n"
+            "  max_entry_price: 0.90\n"
             "  skip_price_min: 0.55\n"
             "  skip_price_max: 0.65\n"
             "  blocked_hours_utc: [16, 17, 18, 19]\n"
@@ -174,6 +175,7 @@ class TestConfigYaml(unittest.TestCase):
         cfg = load_config(path, Path(self.tmp.name) / "missing.env")
         f = cfg.entry_filters
         self.assertEqual(f.min_price, 0.35)
+        self.assertEqual(f.max_price, 0.90)
         self.assertEqual((f.skip_price_min, f.skip_price_max), (0.55, 0.65))
         self.assertEqual(f.blocked_hours_utc, (16, 17, 18, 19))
         self.assertEqual((f.pattern_bb_pos_min, f.pattern_bb_pos_max), (-0.25, 0.0))
@@ -183,6 +185,12 @@ class TestConfigYaml(unittest.TestCase):
         path.write_text("trading:\n  blocked_hours_utc: '16, 17, 99, x'\n")
         cfg = load_config(path, Path(self.tmp.name) / "missing.env")
         self.assertEqual(cfg.entry_filters.blocked_hours_utc, (16, 17))
+
+    def test_max_entry_price_optional(self):
+        path = Path(self.tmp.name) / "no_max.yaml"
+        path.write_text("trading:\n  min_entry_price: 0.35\n")
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        self.assertIsNone(cfg.entry_filters.max_price)
 
 
     def test_update_env_value_updates_and_appends(self):

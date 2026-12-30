@@ -165,6 +165,8 @@ def skip_category(reason: str) -> str:
     r = (reason or "").lower()
     if "batas bawah" in r:
         return "odds < batas bawah"
+    if "batas maksimum" in r:
+        return "odds > batas atas"
     if "zona rugi" in r:
         return "odds di zona rugi"
     if "utc diblokir" in r:
