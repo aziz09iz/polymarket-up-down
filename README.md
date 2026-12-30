@@ -239,8 +239,9 @@ Dua file, dipisah jelas:
 | `/pnl` | Profit/loss, drawdown, trade terbaik/terburuk per akun |
 | `/daily [n]` | PnL harian `n` hari terakhir (default 7) + statistik |
 | `/leaderboard` | Ranking semua akun berdasarkan PnL (alias `/lb`) |
-| `/history` | Trade terakhir yang selesai per akun |
-| `/positions` | Posisi terakhir per akun |
+| `/report [paper\|live\|live+paper]` | Kirim file `.md` berisi laporan lengkap per akun (ringkasan gaya MT5: saldo/equity, statistik trading, harian, posisi terbuka, riwayat trade) |
+| `/history` | Trade terakhir yang selesai per akun (dengan waktu entry & solved) |
+| `/positions` | Hanya posisi yang masih terbuka / belum resolved (dengan waktu entry & solved), tanpa riwayat trade |
 | `/reconcile` | Cocokkan shares on-chain vs ledger live |
 | `/strategy` | Strategi aktif & parameternya |
 | `/strategy on\|off <nama>` | Aktifkan/nonaktifkan satu strategi (tersimpan di config) |
@@ -257,10 +258,18 @@ terakhir yang masuk; kirim `/start` sekali ke bot.
 
 UI Telegram juga menyediakan tombol inline di bawah setiap command:
 - Navigasi cepat: Status, Balance, PnL, Daily (3/7/14/30 hari), Ranking,
-  Market, Strategy, Settings, History, Positions, Help, Refresh.
+  Market, Strategy, Settings, History, Positions, Report, Help, Refresh.
 - Aksi yang mengubah state (pause/resume, toggle strategi, `/set`) meminta
   konfirmasi `✅ Ya` / `❌ Batal` sebelum diterapkan.
 - `History`/`Positions` punya pilihan jumlah baris; waktu ditampilkan dalam WIB.
+  `/positions` hanya menampilkan posisi belum resolved (OPEN/PENDING/UNVERIFIED);
+  trade yang sudah selesai ada di `/history`.
+- `/report` mengirim dokumen `.md` lewat Telegram `sendDocument`. Cakupan:
+  `/report` (semua akun), `/report paper`, `/report live`, `/report live+paper`.
+  Laporan berisi per akun: parameter strategi, ringkasan saldo, equity, exposure,
+  PnL bersih (fee sudah dipotong), gross profit/loss, profit factor, expectancy,
+  rata-rata menang/kalah, drawdown, streak, UP vs DOWN, statistik harian, posisi
+  terbuka, dan seluruh riwayat trade dengan waktu entry & solved (WIB).
 - `/status` menampilkan equity, PnL hari ini, filter entry aktif, status
   kesehatan tick/websocket, dan daftar posisi terbuka.
 - Ringkasan harian menampilkan jumlah sinyal yang di-skip per alasan filter.
@@ -523,6 +532,10 @@ rugi harian dihitung gabungan untuk membatasi risikonya.
 - Fee mengikuti formula resmi Polymarket (`shares × rate × p × (1−p)`, taker
   only); tidak ada fee saat settle. Di live, fee diambil dari selisih saldo
   wallet (fallback: formula resmi).
+- **PnL bersih**: `pnl = payout − payout_fee − stake − fee` (fee taker entry
+  dan fee settle sudah dipotong). PnL akun = `saldo − modal awal`; laporan
+  `/report` menampilkan keduanya. Status posisi: `OPEN`, `PENDING`, `UNVERIFIED`
+  dianggap belum resolved; `WON`/`LOST` adalah riwayat trade.
 - Bollinger/RSI memakai harga spot Binance/USDT, bukan oracle Chainlink yang
   dipakai resolusi - ini pendekatan strategi, bukan replikasi resolusi.
 - Fallback settlement (harga akhir vs pembuka) hanyalah perkiraan dan tidak

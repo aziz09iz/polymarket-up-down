@@ -43,6 +43,37 @@ class TestPaperEngine(unittest.TestCase):
         text = self.engine.history_text()
         self.assertIn("#1", text)
         self.assertIn("FAILED", text)
+        self.assertIn("entry=", text)
+        self.assertIn("solved=-", text)
+
+    def test_positions_text_only_unresolved(self):
+        self.engine.open_position("m-open", "Up", 0.50, 10.0)
+        self.engine.open_position("m-won", "Up", 0.50, 10.0)
+        self.engine.settle("m-won", "Up")
+        self.engine.open_position("m-lost", "Up", 0.50, 10.0)
+        self.engine.settle("m-lost", "Down")
+        self.engine.open_position("m-failed", "Up", 0.50, 10.0)
+        self.engine.db.execute(
+            "UPDATE positions SET status = 'FAILED' WHERE market_slug = 'm-failed'"
+        )
+        self.engine.db.commit()
+
+        text = self.engine.positions_text()
+        self.assertIn("m-open", text)
+        self.assertIn("OPEN", text)
+        self.assertIn("entry=", text)
+        self.assertIn("solved=-", text)
+        self.assertNotIn("m-won", text)
+        self.assertNotIn("m-lost", text)
+        self.assertNotIn("m-failed", text)
+
+    def test_positions_text_empty_when_all_settled(self):
+        self.engine.open_position("m1", "Up", 0.50, 10.0)
+        self.engine.settle("m1", "Up")
+        self.assertEqual(self.engine.positions_text(), "Tidak ada posisi terbuka.")
+        history = self.engine.history_text()
+        self.assertIn("entry=", history)
+        self.assertNotIn("solved=-", history)
 
     def test_settle_win_pays_shares(self):
         self.engine.open_position("m1", "Up", 0.50, 10.0)

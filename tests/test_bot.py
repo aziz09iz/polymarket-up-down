@@ -10,6 +10,7 @@ from btc_updown.cli import MockFeed, MockOdds
 from btc_updown.config import Config
 from btc_updown.engine import PaperEngine
 from btc_updown.models import Candle, Market
+from btc_updown.report import build_report
 from btc_updown.strategy import Decision, EntryFilters, StrategySpec
 
 
@@ -22,12 +23,17 @@ class QuietTelegram:
         self.markups = []
         self.edits = []
         self.answers = []
+        self.documents = []
         self.incoming = []
         self.callback_queue = []
 
     def send(self, text, reply_markup=None):
         self.messages.append(text)
         self.markups.append(reply_markup)
+        return True
+
+    def send_document(self, filename, content, caption=""):
+        self.documents.append((filename, content, caption))
         return True
 
     def edit(self, text, message_id, reply_markup=None):
@@ -883,6 +889,171 @@ class TestBotFlow(unittest.TestCase):
         self.assertIn("c:toggle:0", str(strategy_markup))
         settings, _ = bot.render_view("settings")
         self.assertIn("Filter entry:", settings)
+
+    def test_positions_view_only_open_and_shows_times(self):
+        market = make_market()
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()  # buka posisi
+        text = bot.positions_text()
+        self.assertIn("Posisi terbuka", text)
+        self.assertIn(market.slug, text)
+        self.assertIn("entry=", text)
+        self.assertIn("solved=", text)
+        self.assertIn("OPEN", text)
+
+        # setelah settle, posisi hilang dari /positions dan masuk /history
+        market.end_ts = int(time.time()) - 1
+        market.active = False
+        market.closed = True
+        market.resolved_outcome = "Up"
+        bot.tick()
+        positions = bot.positions_text()
+        self.assertIn("Tidak ada posisi terbuka.", positions)
+        self.assertNotIn(market.slug, positions)
+        history = bot.history_text()
+        self.assertIn(market.slug, history)
+        self.assertIn("entry=", history)
+        self.assertIn("solved=", history)
+        self.assertIn("WON", history)
+
+    def test_report_command_sends_markdown_document(self):
+        market = make_market()
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()
+        market.end_ts = int(time.time()) - 1
+        market.active = False
+        market.closed = True
+        market.resolved_outcome = "Up"
+        bot.tick()
+
+        bot.tg.incoming.append(("test", "/report"))
+        bot.handle_commands()
+        self.assertEqual(len(bot.tg.documents), 1)
+        filename, content, caption = bot.tg.documents[0]
+        self.assertTrue(filename.startswith("report-live+paper-"))
+        self.assertTrue(filename.endswith(".md"))
+        self.assertIn("Laporan Akun BTC Up/Down 5m", content)
+        self.assertIn("Ringkasan Akun", content)
+        self.assertIn("Statistik Trading", content)
+        self.assertIn("Statistik Harian (UTC)", content)
+        self.assertIn("Posisi Terbuka", content)
+        self.assertIn("Riwayat Trade", content)
+        self.assertIn("PnL bersih", content)
+        self.assertIn("Entry (WIB)", content)
+        self.assertIn("Solved (WIB)", content)
+        self.assertIn("Profit factor", content)
+        self.assertIn("test", content)
+        self.assertIn("Laporan", caption)
+
+    def test_report_scopes_live_paper_and_combined(self):
+        market = make_market()
+        tg = QuietTelegram()
+        paper = make_runtime("PaperA", 0.60)
+        live = StrategyRuntime(
+            StrategySpec("LiveA", 20, 2.0, "breakout", 0.60), FakeLiveEngine("LIVE LiveA")
+        )
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=tg,
+            runtimes=[paper, live],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()  # entry di kedua akun (paper + live)
+        paper.engine.settle(market.slug, "Up")
+
+        bot.tg.incoming.append((tg.chat_id, "/report paper"))
+        bot.handle_commands()
+        filename, content, _ = tg.documents[-1]
+        self.assertTrue(filename.startswith("report-paper-"))
+        self.assertIn("PaperA", content)
+        self.assertNotIn("LIVE LiveA", content)
+
+        bot.tg.incoming.append((tg.chat_id, "/report live"))
+        bot.handle_commands()
+        filename, content, _ = tg.documents[-1]
+        self.assertTrue(filename.startswith("report-live-"))
+        self.assertIn("LIVE LiveA", content)
+        self.assertNotIn("PaperA", content)
+        self.assertIn("Posisi Terbuka (1)", content)
+
+        bot.tg.incoming.append((tg.chat_id, "/report live+paper"))
+        bot.handle_commands()
+        filename, content, _ = tg.documents[-1]
+        self.assertTrue(filename.startswith("report-live+paper-"))
+        self.assertIn("PaperA", content)
+        self.assertIn("LIVE LiveA", content)
+
+    def test_report_live_without_live_account_replies_text(self):
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        bot.tg.incoming.append(("test", "/report live"))
+        bot.handle_commands()
+        self.assertEqual(bot.tg.documents, [])
+        self.assertIn("Belum ada akun live", bot.tg.messages[-1])
+
+    def test_report_invalid_scope_shows_usage(self):
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        bot.tg.incoming.append(("test", "/report ngawur"))
+        bot.handle_commands()
+        self.assertEqual(bot.tg.documents, [])
+        self.assertIn("/report [paper|live|live+paper]", bot.tg.messages[-1])
+
+    def test_report_button_callback_sends_document(self):
+        bot = self.make_bot(make_market(), {"Up": 0.55, "Down": 0.45})
+        bot.tg.callback_queue.append(("test", "c:report", 21, "cb1"))
+        bot.handle_commands()
+        self.assertEqual(len(bot.tg.documents), 1)
+        self.assertEqual(bot.tg.answers[-1], ("cb1", "Laporan dikirim"))
+
+    def test_report_live_reads_shared_db_when_process_is_paper_only(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "paper.db")
+            paper = PaperEngine(db_path, 1000.0, account="PaperA")
+            live = PaperEngine(db_path, 1000.0, account="LIVE LiveA")
+            try:
+                live.open_position("btc-updown-5m-111", "Up", 0.50, 10.0)
+                live.settle("btc-updown-5m-111", "Up")
+                tg = QuietTelegram()
+                bot = Bot(
+                    Config(db_path=db_path),
+                    feed=MockFeed(),
+                    tg=tg,
+                    runtimes=[
+                        StrategyRuntime(
+                            StrategySpec("PaperA", 20, 2.0, "breakout", 0.60), paper
+                        )
+                    ],
+                    market_fn=lambda slug: make_market(),
+                    odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+                )
+                bot.tg.incoming.append((tg.chat_id, "/report live"))
+                bot.handle_commands()
+                self.assertEqual(len(tg.documents), 1)
+                filename, content, _ = tg.documents[0]
+                self.assertTrue(filename.startswith("report-live-"))
+                self.assertIn("LIVE LiveA", content)
+                self.assertIn("btc-updown-5m-111", content)
+                self.assertNotIn("PaperA", content)
+            finally:
+                paper.close()
+                live.close()
+
+    def test_report_contains_open_position_and_times(self):
+        market = make_market()
+        bot = self.make_bot(market, {"Up": 0.55, "Down": 0.45})
+        bot.tick()
+        filename, content, _ = build_report(
+            bot.cfg, bot.runtimes, scope="paper", now=int(time.time()), spec_label=lambda s: s.name
+        )
+        self.assertTrue(filename.startswith("report-paper-"))
+        self.assertIn("Posisi Terbuka (1)", content)
+        self.assertIn(market.slug, content)
+        self.assertIn("Entry (WIB)", content)
+        self.assertIn("Solved (WIB)", content)
 
 
 if __name__ == "__main__":

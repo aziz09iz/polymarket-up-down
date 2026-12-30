@@ -10,7 +10,7 @@ import queue
 import threading
 import time
 
-from ..feeds.http import post_form
+from ..feeds.http import post_form, post_multipart
 
 API = "https://api.telegram.org/bot{token}/{method}"
 MAX_MESSAGE = 4000
@@ -131,6 +131,36 @@ class Telegram:
         if resp.get("ok") is False:
             # Klik tombol yang sama dua kali: konten tidak berubah, bukan error.
             return "message is not modified" in str(resp.get("description", "")).lower()
+        return True
+
+    def _call_multipart(
+        self, method: str, payload: dict, files: dict, timeout: float = 60
+    ) -> dict | None:
+        if not self.enabled:
+            return None
+        try:
+            return post_multipart(
+                API.format(token=self.token, method=method), payload, files, timeout=timeout
+            )
+        except Exception as exc:  # noqa: BLE001 - jangan pernah bocorkan token
+            raise RuntimeError(_sanitize(str(exc), self.token)) from None
+
+    def send_document(
+        self, filename: str, content: str, caption: str = ""
+    ) -> bool:
+        """Kirim file teks (mis. laporan .md) lewat Telegram ``sendDocument``."""
+        if not self.enabled:
+            return False
+        if not self.chat_id and not self.discover_chat_id():
+            return False
+        payload: dict = {"chat_id": self.chat_id}
+        if caption:
+            payload["caption"] = caption
+            payload["parse_mode"] = "HTML"
+        files = {
+            "document": (filename, content.encode("utf-8"), "text/markdown"),
+        }
+        self._call_multipart("sendDocument", payload, files)
         return True
 
     def answer_callback(self, callback_id: str, text: str = "") -> bool:

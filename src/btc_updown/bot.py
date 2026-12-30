@@ -29,6 +29,7 @@ from .feeds.price import PriceFeed
 from .indicators import bollinger
 from .models import DOWN, UP, Candle, Market
 from .notify.telegram import Telegram, esc
+from .report import SCOPE_LABELS, build_report, normalize_scope
 from .strategy import (
     ALWAYS_MODES,
     COMBINED_MODES,
@@ -205,8 +206,9 @@ COMMANDS: list[tuple[str, str]] = [
     ("pnl", "📈 profit/loss per strategi"),
     ("daily", "🗓 PnL harian N hari terakhir"),
     ("leaderboard", "🏆 ranking akun by PnL"),
+    ("report", "📄 laporan lengkap .md (paper/live/live+paper)"),
     ("history", "🧾 trade terakhir yang selesai"),
-    ("positions", "🗂 posisi terakhir"),
+    ("positions", "🗂 posisi terbuka (belum resolved)"),
     ("reconcile", "🔍 cocokkan shares on-chain vs ledger (live)"),
     ("strategy", "🧠 daftar strategi & parameter"),
     ("settings", "⚙️ konfigurasi aktif"),
@@ -884,6 +886,7 @@ class Bot:
             ],
             [
                 self._btn("🗂 Positions", "v:positions:10"),
+                self._btn("📄 Report", "c:report"),
                 self._btn("❓ Help", "v:help"),
                 self._btn("🔄 Refresh", "v:status"),
             ],
@@ -1126,6 +1129,10 @@ class Bot:
             self.edit_ui("▶️ <b>Bot aktif lagi.</b>\n\n" + text, message_id, markup)
             return "Bot aktif lagi"
 
+        if action == "report":
+            ok = self.send_report("all")
+            return "Laporan dikirim" if ok else "Laporan gagal dikirim"
+
         return ""
 
     def uptime_text(self) -> str:
@@ -1154,8 +1161,12 @@ class Bot:
             "/pnl · profit/loss &amp; drawdown\n"
             "/leaderboard · ranking akun\n"
             "/daily · PnL harian N hari terakhir\n"
+            "/report · laporan .md lengkap semua akun\n"
+            "/report paper · laporan akun paper saja\n"
+            "/report live · laporan akun live saja\n"
+            "/report live+paper · laporan live + paper\n"
             "/history · trade terakhir selesai\n"
-            "/positions · posisi terakhir\n"
+            "/positions · posisi terbuka (belum resolved)\n"
             "/reconcile · cocokkan shares on-chain vs ledger (live)\n"
             "\n"
             "🛠️ <b>Setting</b>\n"
@@ -1472,12 +1483,52 @@ class Bot:
         return "\n".join(lines)
 
     def positions_text(self, limit: int = 10) -> str:
-        parts = [f"🗂 <b>Posisi terakhir</b> · {limit} per akun (WIB)"]
+        parts = [f"🗂 <b>Posisi terbuka</b> (belum resolved) · {limit} per akun (WIB)"]
         for runtime in self._unique_runtimes():
             parts.append("")
             parts.append(f"<b>{esc(runtime.engine.account)}</b>")
             parts.append("<pre>" + esc(runtime.engine.positions_text(limit)) + "</pre>")
         return "\n".join(parts)
+
+    def report_usage_text(self) -> str:
+        return (
+            "📄 <b>Laporan .md</b>\n"
+            "Format: <code>/report [paper|live|live+paper]</code>\n"
+            "• <code>/report</code> · semua akun (paper + live)\n"
+            "• <code>/report paper</code> · akun paper\n"
+            "• <code>/report live</code> · akun live\n"
+            "• <code>/report live+paper</code> · live + paper"
+        )
+
+    def send_report(self, scope: str = "all") -> bool:
+        """Bangun laporan .md dan kirim sebagai dokumen Telegram."""
+        if normalize_scope(scope) is None:
+            self.send_ui(self.report_usage_text(), self.main_menu())
+            return False
+        result = build_report(
+            self.cfg,
+            self._unique_runtimes(),
+            scope=scope,
+            now=self.clock(),
+            spec_label=spec_label,
+        )
+        if result is None:
+            kind = normalize_scope(scope) or "all"
+            label = SCOPE_LABELS.get(kind, kind)
+            self.send_ui(f"📄 Belum ada akun {esc(label)} untuk dibuatkan laporan.", self.main_menu())
+            return False
+        filename, content, caption = result
+        send_document = getattr(self.tg, "send_document", None)
+        if send_document is None:
+            self.log("telegram send_document tidak didukung")
+            return False
+        try:
+            return bool(send_document(filename, content, caption=caption))
+        except TypeError:
+            return bool(send_document(filename, content))
+        except Exception as exc:  # noqa: BLE001 - error Telegram jangan matikan bot
+            self.log("telegram send_document error:", exc)
+            return False
 
     def reconcile_text(self) -> str:
         parts = ["🔍 <b>Rekonsiliasi on-chain vs ledger</b>", "━━━━━━━━━━━━━━━━"]
@@ -1732,6 +1783,10 @@ class Bot:
                     self.request_setting(parts[1].strip(), parts[2].strip())
             elif cmd == "/positions":
                 self.send_ui(self.positions_text(), self.positions_menu(10))
+            elif cmd == "/report":
+                parts = text.split(maxsplit=1)
+                scope = parts[1].strip() if len(parts) > 1 else "all"
+                self.send_report(scope)
             elif cmd == "/reconcile":
                 self.send_ui(self.reconcile_text(), self.main_menu())
             elif cmd == "/history":

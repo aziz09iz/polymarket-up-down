@@ -113,6 +113,34 @@ class TestInlineUI(unittest.TestCase):
         }
         self.assertTrue(tg.edit("sama", 1))
 
+    def test_send_document_uses_multipart_payload(self):
+        from unittest import mock
+
+        tg = Telegram("token")
+        tg.chat_id = "42"
+        calls = []
+
+        def fake_multipart(url, fields, files, timeout=60):
+            calls.append((url, fields, files))
+            return {"ok": True}
+
+        with mock.patch(
+            "btc_updown.notify.telegram.post_multipart", side_effect=fake_multipart
+        ):
+            self.assertTrue(tg.send_document("report.md", "# halo", caption="📄 Laporan"))
+        url, fields, files = calls[0]
+        self.assertTrue(url.endswith("/sendDocument"))
+        self.assertEqual(fields["chat_id"], "42")
+        self.assertEqual(fields["caption"], "📄 Laporan")
+        self.assertEqual(fields["parse_mode"], "HTML")
+        filename, content, content_type = files["document"]
+        self.assertEqual(filename, "report.md")
+        self.assertEqual(content, b"# halo")
+        self.assertEqual(content_type, "text/markdown")
+
+    def test_send_document_without_token_is_noop(self):
+        self.assertFalse(Telegram("").send_document("report.md", "# halo"))
+
 
 class TestChunks(unittest.TestCase):
     def test_short_message_is_one_chunk(self):
