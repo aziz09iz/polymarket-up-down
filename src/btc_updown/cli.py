@@ -208,15 +208,15 @@ def run_live(cfg, tg, args) -> int:
         return 1
 
     start_balance = broker.collateral_balance()
-    # Tiap strategi punya ledger sendiri (atribusi PnL per strategi), sementara
-    # batas rugi harian dan jumlah posisi dihitung gabungan untuk wallet.
-    allocation = start_balance / len(specs)
+    # Satu akun live (satu saldo, tanpa dibagi pro rata). Tiap strategi tetap
+    # punya baris posisi & statistik sendiri lewat kolom ``strategy``.
+    live_account = "LIVE"
     group = LiveRiskGroup(limits.max_daily_loss)
     runtimes = []
     for spec in specs:
         engine = LiveEngine(
-            broker, cfg.db_path, allocation, f"LIVE {spec.name}", limits,
-            auto_redeem=cfg.live_auto_redeem,
+            broker, cfg.db_path, start_balance, live_account, limits,
+            auto_redeem=cfg.live_auto_redeem, strategy=spec.name,
         )
         engine.risk = group
         group.register(engine)
@@ -245,12 +245,15 @@ def run_live(cfg, tg, args) -> int:
         settings_path=args.config, listen_commands=not args.no_commands,
     )
     bot.log(
-        f"mulai LIVE · {len(specs)} strategi · modal/akun {money(allocation)} · "
+        f"mulai LIVE · {len(specs)} strategi · 1 akun {live_account} · "
+        f"modal {money(start_balance)} (tidak dibagi) · "
         f"stake {money(stake)} (max {limits.max_stake:g}) · "
         f"max loss harian {limits.max_daily_loss:g}"
     )
     tg.send(
         "🚨 <b>LIVE TRADING AKTIF</b>\n"
+        f"Akun {live_account} · modal {money(start_balance)} · "
+        f"{len(specs)} strategi\n"
         f"Stake {money(stake)} · max {limits.max_stake:g} pUSD\n"
         f"Max rugi harian {limits.max_daily_loss:g} pUSD\n"
         "Gunakan /pause untuk berhenti buka posisi baru."

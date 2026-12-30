@@ -1,6 +1,7 @@
 """Orkestrasi bot: multi-strategi/akun paper, rotasi market, sinyal, Telegram."""
 
 import inspect
+import queue
 import statistics
 import threading
 import time
@@ -284,8 +285,67 @@ class Bot:
         self._skip_seen: set[tuple[str, str, str]] = set()
         self._pending: dict[str, tuple[str, str]] = {}
         self._pending_seq = 0
+        self._entry_book_cache: dict[tuple[str, float], tuple] = {}
+        self._retry_redeems_pending = False
+        self._worker: queue.Queue | None = None
+        self._worker_thread: threading.Thread | None = None
         self._tg_markup = self._supports_markup()
         self.started_at = time.time()
+
+    # -- background worker -------------------------------------------------
+    def start_background(self) -> bool:
+        """Mulai worker latar untuk keepalive/reconcile/redeem/notifikasi."""
+        if self._worker is not None:
+            return False
+        self._worker = queue.Queue()
+        self._worker_thread = threading.Thread(
+            target=self._worker_loop, name="bot-background", daemon=True
+        )
+        self._worker_thread.start()
+        return True
+
+    def _worker_loop(self) -> None:
+        worker = self._worker
+        assert worker is not None
+        while True:
+            job = worker.get()
+            if job is None:
+                worker.task_done()
+                break
+            try:
+                job()
+            except Exception as exc:  # noqa: BLE001 - worker tidak boleh mati
+                self.log("background error:", exc)
+            finally:
+                worker.task_done()
+
+    def _background(self, fn: Callable, *args) -> bool:
+        """Jalankan di worker jika aktif; kalau tidak, sinkron (untuk test/CLI)."""
+        worker = self._worker
+        if worker is None:
+            fn(*args)
+            return False
+        worker.put(lambda: fn(*args))
+        return True
+
+    def flush_background(self, timeout: float = 10.0) -> bool:
+        """Tunggu semua job latar selesai (dipakai test/shutdown)."""
+        worker = self._worker
+        if worker is None:
+            return True
+        done = threading.Event()
+        worker.put(done.set)
+        return done.wait(timeout)
+
+    def stop_background(self, timeout: float = 5.0) -> None:
+        worker, thread = self._worker, self._worker_thread
+        if worker is None:
+            return
+        worker.put(None)
+        if thread is not None:
+            thread.join(timeout=timeout)
+        self._worker = None
+        self._worker_thread = None
 
     def _supports_markup(self) -> bool:
         try:
@@ -335,7 +395,7 @@ class Bot:
         if kind not in NOTIFY_KINDS.get(self.cfg.notify_level, set()):
             self.log("[notify-off]", kind)
             return
-        self._send_alert(text)
+        self._background(self._send_alert, text)
 
     # -- market ------------------------------------------------------------
     def current_market(self) -> Market | None:
@@ -346,17 +406,27 @@ class Bot:
             self._market_refreshed = now
             if self.market is not None:
                 self.odds.update_market(self.market)
-                for runtime in self._unique_runtimes():
-                    warm = getattr(runtime.engine, "warm_market", None)
-                    if warm is not None:
-                        try:
-                            warm(self.market)
-                        except Exception as exc:  # noqa: BLE001 - optimasi saja
-                            self.log("warm error:", exc)
+                self._background(self._warm_markets, self.market)
                 if self.verbose:
                     left = int(self.market.end_ts - now)
                     self.log(f"market {slug} aktif={self.market.active} sisa={left}s")
         return self.market
+
+    def _warm_markets(self, market: Market) -> None:
+        seen: set[int] = set()
+        for runtime in self._unique_runtimes():
+            warm = getattr(runtime.engine, "warm_market", None)
+            if warm is None:
+                continue
+            broker = getattr(runtime.engine, "broker", None)
+            key = id(broker) if broker is not None else id(runtime.engine)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                warm(market)
+            except Exception as exc:  # noqa: BLE001 - optimasi saja
+                self.log("warm error:", exc)
 
     # -- reconcile berkala ------------------------------------------------
     def maybe_keepalive(self) -> None:
@@ -365,10 +435,19 @@ class Bot:
         if now - self._last_keepalive < 20:
             return
         self._last_keepalive = now
+        self._background(self._keepalive_all)
+
+    def _keepalive_all(self) -> None:
+        seen: set[int] = set()
         for runtime in self._unique_runtimes():
             fn = getattr(runtime.engine, "keepalive", None)
             if fn is None:
                 continue
+            broker = getattr(runtime.engine, "broker", None)
+            key = id(broker) if broker is not None else id(runtime.engine)
+            if key in seen:
+                continue
+            seen.add(key)
             try:
                 fn()
             except Exception as exc:  # noqa: BLE001 - optimasi saja
@@ -383,7 +462,9 @@ class Bot:
         if now - self._last_reconcile < interval:
             return
         self._last_reconcile = now
+        self._background(self._reconcile_once)
 
+    def _reconcile_once(self) -> None:
         runtime = next(
             (rt for rt in self._unique_runtimes() if hasattr(rt.engine, "reconcile")), None
         )
@@ -439,7 +520,8 @@ class Bot:
 
     def settle_due(self) -> None:
         cache: dict[str, Market | None] = {}
-        for runtime in self._unique_runtimes():
+        # Semua runtime: akun live bersama menyimpan satu posisi per strategi.
+        for runtime in self.runtimes:
             for pos in runtime.engine.open_positions():
                 slug = pos["market_slug"]
                 now = self.clock()
@@ -501,6 +583,12 @@ class Bot:
         redeem = getattr(runtime.engine, "redeem", None)
         if redeem is None:
             return
+        self._background(self._redeem_one, runtime, market)
+
+    def _redeem_one(self, runtime: StrategyRuntime, market: Market) -> None:
+        redeem = getattr(runtime.engine, "redeem", None)
+        if redeem is None:
+            return
         try:
             info = redeem(market)
         except Exception as exc:  # noqa: BLE001 - jangan matikan bot karena redeem
@@ -527,6 +615,27 @@ class Bot:
         """Coba ulang redeem yang tertunda dengan backoff (mis. RPC down)."""
         if not self._redeem_queue:
             return
+        live_runtime = next(
+            (rt for rt in self.runtimes if getattr(rt.engine, "live", False)), None
+        )
+        if live_runtime is None:
+            self._redeem_queue.clear()
+            return
+        if self._worker is not None:
+            if self._retry_redeems_pending:
+                return
+            self._retry_redeems_pending = True
+            self._worker.put(self._retry_redeems_worker)
+            return
+        self._do_retry_redeems()
+
+    def _retry_redeems_worker(self) -> None:
+        try:
+            self._do_retry_redeems()
+        finally:
+            self._retry_redeems_pending = False
+
+    def _do_retry_redeems(self) -> None:
         live_runtime = next(
             (rt for rt in self.runtimes if getattr(rt.engine, "live", False)), None
         )
@@ -606,10 +715,57 @@ class Bot:
             lower=decision.lower,
         )
 
+    def _live_entry_snapshot(self, token: str | None, max_price: float):
+        """Snapshot book WS (ask, tick, depth) yang masih segar, atau None."""
+        fn = getattr(self.odds, "book_snapshot", None)
+        if fn is None or not token:
+            return None
+        max_age = getattr(self.cfg, "live_book_max_age_seconds", 0.0)
+        try:
+            snap = fn(token, max_price, max_age=max_age)
+        except TypeError:
+            try:
+                snap = fn(token, max_price)
+            except Exception as exc:  # noqa: BLE001 - fallback ke SDK
+                self.log("snapshot WS gagal:", exc)
+                return None
+        except Exception as exc:  # noqa: BLE001 - fallback ke SDK
+            self.log("snapshot WS gagal:", exc)
+            return None
+        if snap is None:
+            return None
+        ask, tick, depth = snap
+        if ask is None or depth is None:
+            return None
+        return ask, tick, depth
+
     def enter(self, runtime: StrategyRuntime, market: Market, candle: Candle, decision) -> None:
         token = market.token_for(decision.side)
         stake = runtime.engine.entry_stake(self.cfg.stake)
-        if not getattr(runtime.engine, "live", False):
+        is_live = getattr(runtime.engine, "live", False)
+        effective_max = runtime.spec.max_price
+        snapshot = None
+        if is_live:
+            if self.cfg.entry_filters.max_price is not None:
+                effective_max = min(effective_max, float(self.cfg.entry_filters.max_price))
+            # Jalur cepat: pakai snapshot WS yang sudah diterima (tanpa SDK GET
+            # /book). Kalau WS tidak aktif/basi, LiveEngine fallback ke SDK REST.
+            snapshot = self._live_entry_snapshot(token, effective_max)
+            if snapshot is not None:
+                sdk_ask = snapshot[0]
+                if sdk_ask > effective_max:
+                    self.log(
+                        f"[{runtime.spec.name}] entry batal: ask WS {sdk_ask} "
+                        f"> {effective_max:.2f}"
+                    )
+                    return
+                blocked = self.entry_filter_reason(runtime, decision, sdk_ask)
+                if blocked:
+                    self._record_skip(market.slug, runtime.spec.name, blocked)
+                    self.log(f"[{runtime.spec.name}] entry batal: {blocked}")
+                    return
+                decision = replace(decision, ask=sdk_ask)
+        if not is_live:
             # Paper jangan "terisi instan": beri jeda seperti taker, lalu baca
             # ulang book. Kalau ask hilang/naik di luar aturan, batal.
             latency = self.cfg.paper_latency_seconds
@@ -671,6 +827,8 @@ class Bot:
             return
 
         tick = market.tick_size
+        if tick is None and snapshot is not None:
+            tick = snapshot[1]
         if tick is None and hasattr(self.odds, "tick_for"):
             tick = self.odds.tick_for(token)
         try:
@@ -684,9 +842,11 @@ class Bot:
                 bb=(decision.close, decision.mid, decision.upper, decision.lower),
                 fee_rate=self.cfg.fee_rate if self.cfg.fee_model == "taker" else None,
                 fee_bps=self.cfg.fee_bps,
-                max_price=runtime.spec.max_price,
+                max_price=effective_max if is_live else runtime.spec.max_price,
                 token=token,
                 tick=tick,
+                snapshot=snapshot if is_live else None,
+                snapshot_cache=self._entry_book_cache if is_live else None,
             )
         except ValueError as exc:
             kind = getattr(exc, "kind", None)
@@ -731,6 +891,7 @@ class Bot:
     # -- one cycle ---------------------------------------------------------
     def tick(self) -> None:
         self._last_tick = self.clock()
+        self._entry_book_cache = {}
         self.handle_commands()
         self.settle_due()
         self.maybe_reconcile()
@@ -1205,7 +1366,7 @@ class Bot:
         runtimes = self._unique_runtimes()
         total_bal = sum(rt.engine.stats()["balance"] for rt in runtimes)
         total_eq = sum(rt.engine.stats()["equity"] for rt in runtimes)
-        total_pnl = sum(rt.engine.stats()["pnl"] for rt in runtimes)
+        total_pnl = sum(rt.engine.stats()["pnl"] for rt in self.runtimes)
         return f"∑ Total · 💵 {money(total_bal)} · 📈 equity {money(total_eq)} · PnL {total_pnl:+.2f}"
 
     def status_text(self) -> str:
@@ -1217,7 +1378,7 @@ class Bot:
         balances = [rt.engine.stats() for rt in runtimes]
         ledger = sum(st["balance"] for st in balances)
         equity = sum(st["equity"] for st in balances)
-        total_pnl = sum(st["pnl"] for st in balances)
+        total_pnl = sum(rt.engine.stats()["pnl"] for rt in self.runtimes)
         start = sum(st["start_balance"] for st in balances)
         roi = (total_pnl / start * 100) if start else 0.0
         now_ts = int(self.clock())
@@ -1226,7 +1387,7 @@ class Bot:
             .replace(hour=0, minute=0, second=0, microsecond=0)
             .timestamp()
         )
-        today_pnl = sum(rt.engine.window_stats(day_start)["pnl"] for rt in runtimes)
+        today_pnl = sum(rt.engine.window_stats(day_start)["pnl"] for rt in self.runtimes)
 
         wallet = None
         for runtime in runtimes:
@@ -1275,8 +1436,8 @@ class Bot:
             )
 
         opens = [
-            (runtime.engine.account, pos)
-            for runtime in runtimes
+            (runtime.spec.name, pos)
+            for runtime in self.runtimes
             for pos in runtime.engine.open_positions()
         ]
         lines.append(f"🎯 Posisi terbuka: <b>{len(opens)}</b>")
@@ -1346,7 +1507,40 @@ class Bot:
     def balance_text(self) -> str:
         lines = ["💰 <b>Accounts</b>", "━━━━━━━━━━━━━━━━"]
         for runtime in self._unique_runtimes():
-            s = runtime.engine.stats()
+            account = runtime.engine.account
+            group = [rt for rt in self.runtimes if rt.engine.account == account]
+            acct = runtime.engine.stats()
+            if len(group) > 1:
+                lines.append("")
+                lines.append(
+                    f"<b>{esc(account)}</b> · <i>{len(group)} strategi · "
+                    f"1 akun, saldo tidak dibagi</i>"
+                )
+                lines.append(
+                    f"💵 Saldo {money(acct['balance'])} · Equity {money(acct['equity'])} · "
+                    f"Awal {money(acct['start_balance'])}"
+                )
+                lines.append(
+                    f"💼 Exposure total {money(acct['account_exposure'])} · "
+                    f"📊 PnL akun {acct['account_pnl']:+.2f}"
+                )
+                for rt in group:
+                    s = rt.engine.stats()
+                    lines.append("")
+                    lines.append(
+                        f"• <b>{esc(rt.spec.name)}</b> · <i>{esc(spec_label(rt.spec))}</i>"
+                    )
+                    lines.append(
+                        f"  PnL {s['pnl']:+.2f} · ROI {s['roi'] * 100:+.1f}% · "
+                        f"⚖️ PF {fmt_pf_stats(s)} · Exposure {money(s['exposure'])}"
+                    )
+                    lines.append(
+                        f"  ✅ {s['wins']} / ❌ {s['losses']} "
+                        f"({s['win_rate'] * 100:.0f}%) · "
+                        f"🎚 avg odds {s['avg_odds']:.2f} · 🔥 {fmt_streak(s['streak'])}"
+                    )
+                continue
+            s = acct
             lines.append("")
             lines.append(f"<b>{esc(runtime.spec.name)}</b> · <i>{esc(spec_label(runtime.spec))}</i>")
             lines.append(f"💵 Saldo {money(s['balance'])} · Equity {money(s['equity'])}")
@@ -1363,7 +1557,7 @@ class Bot:
 
     def pnl_text(self) -> str:
         lines = ["📈 <b>Profit / Loss</b>", "━━━━━━━━━━━━━━━━"]
-        for runtime in self._unique_runtimes():
+        for runtime in self.runtimes:
             s = runtime.engine.stats()
             roi = (s["pnl"] / s["start_balance"] * 100) if s["start_balance"] else 0.0
             icon = "🟢" if s["pnl"] >= 0 else "🔴"
@@ -1381,7 +1575,7 @@ class Bot:
         return "\n".join(lines)
 
     def leaderboard_text(self) -> str:
-        rows = [(rt.engine.account, rt.engine.stats()) for rt in self._unique_runtimes()]
+        rows = [(rt.spec.name, rt.engine.stats()) for rt in self.runtimes]
         rows.sort(key=lambda x: x[1]["pnl"], reverse=True)
         medals = ["🥇", "🥈", "🥉"]
         lines = ["🏆 <b>Leaderboard</b> · ranking by PnL", "━━━━━━━━━━━━━━━━"]
@@ -1399,7 +1593,7 @@ class Bot:
         since = int(time.time()) - 86400
         lines = ["📅 <b>Ringkasan harian</b> · 24 jam terakhir", "━━━━━━━━━━━━━━━━"]
         total = 0.0
-        for runtime in self._unique_runtimes():
+        for runtime in self.runtimes:
             w = runtime.engine.window_stats(since)
             s = runtime.engine.stats()
             total += w["pnl"]
@@ -1413,7 +1607,7 @@ class Bot:
         lines.append(f"∑ PnL 24 jam: <b>{total:+.2f}</b>")
         lines.append("")
         lines.append(self.leaderboard_text())
-        open_pos = sum(rt.engine.stats()["open"] for rt in self._unique_runtimes())
+        open_pos = sum(rt.engine.stats()["open"] for rt in self.runtimes)
         lines.append("")
         lines.append(f"🎯 Posisi open: {open_pos}")
         lines.extend(self.skip_summary_lines())
@@ -1440,8 +1634,8 @@ class Bot:
     def daily_text(self, days: int = 7) -> str:
         days = max(1, min(int(days), 60))
         per_account = {
-            rt.engine.account: {row["day"]: row for row in rt.engine.daily_stats(days)}
-            for rt in self._unique_runtimes()
+            rt.spec.name: {row["day"]: row for row in rt.engine.daily_stats(days)}
+            for rt in self.runtimes
         }
         all_days = sorted({day for rows in per_account.values() for day in rows}, reverse=True)[:days]
         if not all_days:
@@ -1486,9 +1680,10 @@ class Bot:
 
     def positions_text(self, limit: int = 10) -> str:
         parts = [f"🗂 <b>Posisi terbuka</b> (belum resolved) · {limit} per akun (WIB)"]
-        for runtime in self._unique_runtimes():
+        for runtime in self.runtimes:
+            label = runtime.spec.name if runtime.engine.strategy else runtime.engine.account
             parts.append("")
-            parts.append(f"<b>{esc(runtime.engine.account)}</b>")
+            parts.append(f"<b>{esc(label)}</b>")
             parts.append("<pre>" + esc(runtime.engine.positions_text(limit)) + "</pre>")
         return "\n".join(parts)
 
@@ -1509,7 +1704,7 @@ class Bot:
             return False
         result = build_report(
             self.cfg,
-            self._unique_runtimes(),
+            self.runtimes,
             scope=scope,
             now=self.clock(),
             spec_label=spec_label,
@@ -1573,9 +1768,10 @@ class Bot:
 
     def history_text(self, limit: int = 5) -> str:
         parts = [f"🧾 <b>Trade terakhir (selesai)</b> · {limit} per akun (WIB)"]
-        for runtime in self._unique_runtimes():
+        for runtime in self.runtimes:
+            label = runtime.spec.name if runtime.engine.strategy else runtime.engine.account
             parts.append("")
-            parts.append(f"<b>{esc(runtime.engine.account)}</b>")
+            parts.append(f"<b>{esc(label)}</b>")
             parts.append("<pre>" + esc(runtime.engine.history_text(limit)) + "</pre>")
         return "\n".join(parts)
 
@@ -1824,6 +2020,7 @@ class Bot:
 
     # -- loop --------------------------------------------------------------
     def run(self, max_ticks: int | None = None) -> None:
+        self.start_background()
         if hasattr(self.tg, "drain"):
             try:
                 self.tg.drain()  # buang command lama dari sebelum restart
@@ -1879,6 +2076,7 @@ class Bot:
             time.sleep(min(0.5, remaining))
 
     def shutdown(self) -> None:
+        self.stop_background()
         try:
             if hasattr(self.tg, "stop_listener"):
                 self.tg.stop_listener()

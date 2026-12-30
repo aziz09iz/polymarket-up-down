@@ -92,7 +92,7 @@ runtime:
   candle_limit: 120
 
 notifications:
-  level: 'trades'            # all | trades | errors | off
+  level: 'settle'            # all | trades | errors | off
   skip_alerts: digest   # digest | each | off
   daily_summary: true
   daily_summary_hour: 0 # jam UTC
@@ -105,3 +105,4 @@ live:
   max_open_positions: 10
   auto_redeem: true  # redeem otomatis kemenangan lewat relayer (gasless)
   reconcile_seconds: 600  # cek berkala shares on-chain vs ledger (0 = mati)
+  book_max_age_seconds: 2.0  # umur maks snapshot WS sebelum fallback SDK GET /book

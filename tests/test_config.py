@@ -192,6 +192,11 @@ class TestConfigYaml(unittest.TestCase):
         cfg = load_config(path, Path(self.tmp.name) / "missing.env")
         self.assertIsNone(cfg.entry_filters.max_price)
 
+    def test_live_book_max_age_from_yaml(self):
+        path = Path(self.tmp.name) / "live.yaml"
+        path.write_text("live:\n  book_max_age_seconds: 1.5\n")
+        cfg = load_config(path, Path(self.tmp.name) / "missing.env")
+        self.assertEqual(cfg.live_book_max_age_seconds, 1.5)
 
     def test_update_env_value_updates_and_appends(self):
         from btc_updown.config import update_env_value

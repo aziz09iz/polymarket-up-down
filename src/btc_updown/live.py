@@ -448,8 +448,9 @@ class LiveEngine(PaperEngine):
         account: str,
         limits: LiveLimits | None = None,
         auto_redeem: bool = False,
+        strategy: str = "",
     ):
-        super().__init__(db_path, start_balance, account)
+        super().__init__(db_path, start_balance, account, strategy=strategy)
         self.broker = broker
         self.limits = limits or broker.limits
         self.auto_redeem = auto_redeem
@@ -514,9 +515,9 @@ class LiveEngine(PaperEngine):
         for engine in engines:
             for row in engine.db.execute(
                 "SELECT market_slug, side, COALESCE(SUM(shares), 0) AS shares FROM positions "
-                "WHERE account = ? AND status IN ('OPEN', 'UNVERIFIED') "
+                "WHERE account = ? AND strategy = ? AND status IN ('OPEN', 'UNVERIFIED') "
                 "GROUP BY market_slug, side",
-                (engine.account,),
+                (engine.account, engine.strategy),
             ):
                 key = (row["market_slug"], row["side"])
                 totals[key] = totals.get(key, 0.0) + float(row["shares"])
@@ -540,11 +541,18 @@ class LiveEngine(PaperEngine):
                 mismatches.append(
                     {"market": slug, "side": side, "ledger": ledger, "onchain": onchain}
                 )
+        cash_ledger = 0.0
+        seen_accounts: set[str] = set()
+        for engine in engines:
+            if engine.account in seen_accounts:
+                continue
+            seen_accounts.add(engine.account)
+            cash_ledger += engine.balance()
         return {
             "checked": checked,
             "mismatches": mismatches,
             "usdc_onchain": self.broker.collateral_balance(),
-            "cash_ledger": sum(engine.balance() for engine in engines),
+            "cash_ledger": cash_ledger,
         }
 
     def guard(self, stake: float) -> None:
@@ -597,10 +605,10 @@ class LiveEngine(PaperEngine):
             return int(row["id"])
         cur = self.db.execute(
             """INSERT INTO positions
-               (account, market_slug, side, odds, stake, shares, fee, entry_ts, candle_ts,
+               (account, strategy, market_slug, side, odds, stake, shares, fee, entry_ts, candle_ts,
                 btc_price, bb_close, bb_mid, bb_upper, bb_lower, status)
-               VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 'PENDING')""",
-            (self.account, market_slug, *values),
+               VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 'PENDING')""",
+            (self.account, self.strategy, market_slug, *values),
         )
         self.db.commit()
         return int(cur.lastrowid or 0)
@@ -635,6 +643,8 @@ class LiveEngine(PaperEngine):
         max_price: float | None = None,
         token: str | None = None,
         tick: float | None = None,
+        snapshot: tuple | None = None,
+        snapshot_cache: dict | None = None,
     ) -> int | None:
         existing = self.position_for(market_slug)
         if existing is not None and existing["status"] not in ("FAILED", "WAITING"):
@@ -642,14 +652,27 @@ class LiveEngine(PaperEngine):
         stake = self.entry_stake(stake)
         self.guard(stake)
 
-        # Token sudah dipilih Bot dari market yang sama; hindari request Gamma
-        # dan baca order book tambahan tepat sebelum order.
+        # Token sudah dipilih Bot dari market yang sama; hindari request Gamma.
         token = token or self.broker.token_for(market_slug, side)
-        try:
-            book_ask, book_tick, depth = self.broker.market_snapshot(token, max_price)
-            tick = book_tick
-        except Exception:  # noqa: BLE001 - pakai data strategi kalau book gagal
-            book_ask, depth = None, None
+        if snapshot is not None:
+            book_ask, book_tick, depth = snapshot
+            if book_tick:
+                tick = book_tick
+        else:
+            cache_key = (str(token), round(float(max_price if max_price is not None else odds), 6))
+            cached = snapshot_cache.get(cache_key) if snapshot_cache is not None else None
+            if cached is not None:
+                book_ask, book_tick, depth = cached
+                if book_tick:
+                    tick = book_tick
+            else:
+                try:
+                    book_ask, book_tick, depth = self.broker.market_snapshot(token, max_price)
+                    tick = book_tick
+                except Exception:  # noqa: BLE001 - pakai data strategi kalau book gagal
+                    book_ask, depth = None, None
+                if snapshot_cache is not None:
+                    snapshot_cache[cache_key] = (book_ask, book_tick, depth)
         ask = book_ask or odds
         cap = min(float(max_price if max_price is not None else ask), 0.99)
 

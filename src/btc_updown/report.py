@@ -33,8 +33,9 @@ SCOPE_LABELS = {
 
 
 def account_kind(name: str) -> str:
-    """Akun live memakai prefix ``LIVE `` (lihat cli.run_live)."""
-    return "live" if str(name).upper().startswith("LIVE ") else "paper"
+    """Akun live memakai nama ``LIVE`` atau prefix ``LIVE `` (legacy)."""
+    upper = str(name).upper()
+    return "live" if upper == "LIVE" or upper.startswith("LIVE ") else "paper"
 
 
 def spec_for_account(name: str, cfg: Config):
@@ -91,9 +92,9 @@ def _pf(value: float) -> str:
     return "∞" if value == float("inf") else f"{value:.2f}"
 
 
-def _account_metrics(engine: PaperEngine, account: str) -> dict:
-    st = engine.stats(account)
-    rows = engine.trade_rows(account)
+def _account_metrics(engine: PaperEngine, account: str, strategy: str = "") -> dict:
+    st = engine.stats(account, strategy=strategy)
+    rows = engine.trade_rows(account, strategy=strategy)
     settled = [r for r in rows if r["status"] in ("WON", "LOST")]
     pnls = [float(r["pnl"] or 0.0) for r in settled]
 
@@ -181,11 +182,13 @@ def _account_metrics(engine: PaperEngine, account: str) -> dict:
         "down": _side_stats(down),
         "open_rows": open_rows,
         "open_cost": sum(float(r["stake"] or 0.0) + float(r["fee"] or 0.0) for r in open_rows),
+        "strategy": strategy,
         "balance": st["balance"],
         "equity": st["equity"],
         "exposure": st["exposure"],
         "start_balance": st["start_balance"],
         "pnl": st["pnl"],
+        "account_pnl": st.get("account_pnl", st["pnl"]),
         "roi": st["roi"],
         "streak": st["streak"],
         "best": st["best"],
@@ -217,12 +220,19 @@ def _account_section(
     spec,
     label: str | None,
     m: dict,
+    title: str | None = None,
+    show_account_summary: bool = True,
 ) -> list[str]:
     kind = account_kind(account)
+    strategy = m.get("strategy") or ""
     lines: list[str] = []
-    lines.append(f"## Akun: {_cell(account)}")
+    lines.append(title or f"## Akun: {_cell(account)}")
     lines.append("")
-    if spec is not None:
+    if strategy:
+        lines.append(
+            f"- Strategi: **{_cell(strategy)}** · akun **{_cell(account)}** · jenis **{kind}**"
+        )
+    elif spec is not None:
         lines.append(f"- Jenis: **{kind}** · status **{'aktif' if spec.enabled else 'nonaktif'}**")
     else:
         lines.append(f"- Jenis: **{kind}** · strategi tidak ditemukan di config saat ini")
@@ -231,28 +241,30 @@ def _account_section(
         lines.extend(_strategy_lines(spec, label))
     lines.append("")
 
-    lines.append("### Ringkasan Akun")
-    lines.append("")
-    lines.append(
-        _table(
-            ["Metrik", "Nilai"],
-            [
-                ["Modal awal", _money(m["start_balance"])],
-                ["Saldo (cash)", _money(m["balance"])],
-                ["Equity (saldo + exposure)", _money(m["equity"])],
-                ["Exposure / modal di posisi terbuka", _money(m["exposure"])],
-                ["Biaya entry posisi terbuka", _money(m["open_cost"] - m["exposure"])],
+    if show_account_summary:
+        lines.append("### Ringkasan Akun")
+        lines.append("")
+        lines.append(
+            _table(
+                ["Metrik", "Nilai"],
                 [
-                    "PnL akun (saldo − modal)",
-                    f"{_signed_money(m['pnl'])} ({m['roi'] * 100:+.2f}%)",
+                    ["Modal awal", _money(m["start_balance"])],
+                    ["Saldo (cash)", _money(m["balance"])],
+                    ["Equity (saldo + exposure)", _money(m["equity"])],
+                    ["Exposure / modal di posisi terbuka", _money(m["exposure"])],
+                    ["Biaya entry posisi terbuka", _money(m["open_cost"] - m["exposure"])],
+                    [
+                        "PnL akun (saldo − modal)",
+                        f"{_signed_money(m.get('account_pnl', m['pnl']))} "
+                        f"({(m.get('account_pnl', m['pnl']) / m['start_balance'] * 100) if m['start_balance'] else 0:+.2f}%)",
+                    ],
+                    ["PnL trade selesai", _signed_money(m["net_profit"])],
+                    ["Posisi terbuka", len(m["open_rows"])],
                 ],
-                ["PnL trade selesai", _signed_money(m["net_profit"])],
-                ["Posisi terbuka", len(m["open_rows"])],
-            ],
-            ["---", "---:"],
+                ["---", "---:"],
+            )
         )
-    )
-    lines.append("")
+        lines.append("")
 
     lines.append("### Statistik Trading")
     lines.append("")
@@ -308,7 +320,7 @@ def _account_section(
 
     lines.append("### Statistik Harian (UTC)")
     lines.append("")
-    daily = engine.daily_stats(3650, account=account)
+    daily = engine.daily_stats(3650, account=account, strategy=strategy)
     if daily:
         daily_rows = []
         for row in daily:
@@ -415,6 +427,86 @@ def _account_section(
     return lines
 
 
+def _shared_account_section(account: str, group: list[tuple]) -> list[str]:
+    """Satu akun dengan beberapa strategi (live bersama, saldo tidak dibagi)."""
+    first_m = group[0][3]
+    exposure = sum(item[3]["exposure"] for item in group)
+    open_n = sum(len(item[3]["open_rows"]) for item in group)
+    realized = sum(item[3]["net_profit"] for item in group)
+    account_pnl = first_m.get("account_pnl", first_m["pnl"])
+    start = first_m["start_balance"]
+    lines = [
+        f"## Akun: {_cell(account)}",
+        "",
+        f"- Jenis: **{account_kind(account)}** · 1 akun bersama untuk "
+        f"**{len(group)} strategi** · saldo tidak dibagi",
+        f"- Dibuat: {_fmt_ts(first_m['created_at'])} WIB "
+        f"({_fmt_ts_utc(first_m['created_at'])} UTC)",
+        "",
+        "### Ringkasan Akun",
+        "",
+        _table(
+            ["Metrik", "Nilai"],
+            [
+                ["Modal awal", _money(start)],
+                ["Saldo (cash)", _money(first_m["balance"])],
+                ["Equity (saldo + exposure)", _money(first_m["equity"])],
+                ["Exposure total / modal di posisi terbuka", _money(exposure)],
+                [
+                    "PnL akun (saldo − modal)",
+                    f"{_signed_money(account_pnl)} "
+                    f"({(account_pnl / start * 100) if start else 0:+.2f}%)",
+                ],
+                ["PnL trade selesai (gabungan)", _signed_money(realized)],
+                ["Posisi terbuka", open_n],
+            ],
+            ["---", "---:"],
+        ),
+        "",
+        "### Statistik per Strategi",
+        "",
+    ]
+    rows = []
+    for _acc, _engine, spec, m, _label in group:
+        name = spec.name if spec is not None else (m.get("strategy") or "-")
+        rows.append(
+            [
+                name,
+                m["n"],
+                m["wins"],
+                m["losses"],
+                f"{m['win_rate'] * 100:.1f}%",
+                _signed_money(m["net_profit"]),
+                _pf(m["profit_factor"]),
+                f"{m['avg_odds']:.3f}",
+                _money(m["max_dd"]),
+                len(m["open_rows"]),
+            ]
+        )
+    lines.append(
+        _table(
+            ["Strategi", "Trade", "W", "L", "WR", "Net PnL", "PF", "Avg odds", "Max DD", "Open"],
+            rows,
+            ["---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+        )
+    )
+    lines.append("")
+    for _acc, engine, spec, m, label in group:
+        name = spec.name if spec is not None else (m.get("strategy") or "-")
+        lines.extend(
+            _account_section(
+                engine,
+                account,
+                spec,
+                label,
+                m,
+                title=f"### Strategi: {_cell(name)}",
+                show_account_summary=False,
+            )
+        )
+    return lines
+
+
 def build_report(
     cfg: Config,
     runtimes: list,
@@ -433,23 +525,41 @@ def build_report(
     # Kumpulkan akun dari runtime proses ini + semua akun di ledger DB yang sama
     # (live & paper berbagi data/paper.db), supaya /report live tetap jalan
     # walau proses yang berjalan hanya akun paper, dan sebaliknya.
-    known: dict[str, tuple[PaperEngine, object | None]] = {}
+    # Satu baris = satu buku posisi (akun, strategi). Akun live bersama ("LIVE")
+    # bisa punya banyak strategi tetapi hanya satu baris saldo di tabel accounts.
+    raw_entries: list[tuple[str, str, PaperEngine, object | None]] = []
+    seen: set[tuple[str, str]] = set()
     for rt in runtimes:
-        known[rt.engine.account] = (rt.engine, rt.spec)
+        account = rt.engine.account
+        strategy = getattr(rt.engine, "strategy", "")
+        key = (account, strategy)
+        if key in seen:
+            continue
+        seen.add(key)
+        raw_entries.append((account, strategy, rt.engine, rt.spec))
     reader = runtimes[0].engine if runtimes else None
     if reader is not None:
         try:
             db_accounts = reader.accounts()
         except Exception:  # noqa: BLE001 - DB bisa saja sudah tutup
             db_accounts = []
-        for name in db_accounts:
-            if name not in known:
-                known[name] = (reader, spec_for_account(name, cfg))
+        known_accounts = list(dict.fromkeys([e[0] for e in raw_entries] + db_accounts))
+        for name in known_accounts:
+            if any(e[0] == name for e in raw_entries):
+                continue
+            strategies = (
+                reader.strategies_for(name) if hasattr(reader, "strategies_for") else []
+            )
+            if account_kind(name) == "live" and strategies:
+                for strategy in strategies:
+                    raw_entries.append(
+                        (name, strategy, reader, spec_for_account(strategy, cfg))
+                    )
+            else:
+                raw_entries.append((name, "", reader, spec_for_account(name, cfg)))
 
     selected = [
-        (account, engine, spec)
-        for account, (engine, spec) in known.items()
-        if kind == "all" or account_kind(account) == kind
+        e for e in raw_entries if kind == "all" or account_kind(e[0]) == kind
     ]
     if not selected:
         return None
@@ -460,16 +570,21 @@ def build_report(
     filename = f"report-{kind if kind != 'all' else 'live+paper'}-{now_dt.strftime('%Y%m%d-%H%M%S')}.md"
 
     entries = []
-    for account, engine, spec in selected:
-        m = _account_metrics(engine, account)
+    for account, strategy, engine, spec in selected:
+        m = _account_metrics(engine, account, strategy=strategy)
         label = spec_label(spec) if (spec is not None and spec_label is not None) else None
         entries.append((account, engine, spec, m, label))
 
-    total_start = sum(m["start_balance"] for *_head, m, _l in entries)
-    total_balance = sum(m["balance"] for *_head, m, _l in entries)
-    total_equity = sum(m["equity"] for *_head, m, _l in entries)
-    total_exposure = sum(m["exposure"] for *_head, m, _l in entries)
-    total_pnl = sum(m["pnl"] for *_head, m, _l in entries)
+    # Akun unik untuk ringkasan saldo/equity (live bersama tidak boleh dihitung
+    # berkali-kali per strategi).
+    unique_accounts: dict[str, tuple] = {}
+    for entry in entries:
+        unique_accounts.setdefault(entry[0], entry)
+    total_start = sum(e[3]["start_balance"] for e in unique_accounts.values())
+    total_balance = sum(e[3]["balance"] for e in unique_accounts.values())
+    total_equity = sum(e[3]["equity"] for e in unique_accounts.values())
+    total_exposure = sum(m["exposure"] for _a, _e, _s, m, _l in entries)
+    total_pnl = sum(e[3].get("account_pnl", e[3]["pnl"]) for e in unique_accounts.values())
     total_realized = sum(m["net_profit"] for *_head, m, _l in entries)
     total_n = sum(m["n"] for *_head, m, _l in entries)
     total_wins = sum(m["wins"] for *_head, m, _l in entries)
@@ -490,7 +605,10 @@ def build_report(
     lines.append("# Laporan Akun BTC Up/Down 5m")
     lines.append("")
     lines.append(f"- Dibuat: **{_fmt_ts(now)} WIB** ({_fmt_ts_utc(now)} UTC)")
-    lines.append(f"- Cakupan: **{scope_label}** ({len(entries)} akun)")
+    lines.append(
+        f"- Cakupan: **{scope_label}** ({len(unique_accounts)} akun · "
+        f"{len(entries)} strategi/buku)"
+    )
     lines.append(f"- Sumber data: ledger `{cfg.db_path}`")
     lines.append(
         "- **PnL bersih**: `pnl = payout − payout_fee − stake − fee` "
@@ -505,7 +623,7 @@ def build_report(
         _table(
             ["Metrik", "Nilai"],
             [
-                ["Akun", len(entries)],
+                ["Akun", len(unique_accounts)],
                 ["Modal awal", _money(total_start)],
                 ["Saldo (cash)", _money(total_balance)],
                 ["Equity (saldo + exposure)", _money(total_equity)],
@@ -534,10 +652,13 @@ def build_report(
     ranked = sorted(entries, key=lambda item: item[3]["pnl"], reverse=True)
     rank_rows = []
     for i, (account, _engine, _spec, m, _label) in enumerate(ranked, 1):
+        display = account
+        if m.get("strategy"):
+            display = f"{account} · {m['strategy']}"
         rank_rows.append(
             [
                 i,
-                account,
+                display,
                 account_kind(account),
                 _money(m["balance"]),
                 _money(m["equity"]),
@@ -561,11 +682,18 @@ def build_report(
     )
     lines.append("")
 
-    for account, engine, spec, m, label in entries:
-        lines.extend(_account_section(engine, account, spec, label, m))
+    groups: dict[str, list[tuple]] = {}
+    for item in entries:
+        groups.setdefault(item[0], []).append(item)
+    for account, group in groups.items():
+        if len(group) == 1:
+            _account, engine, spec, m, label = group[0]
+            lines.extend(_account_section(engine, account, spec, label, m))
+        else:
+            lines.extend(_shared_account_section(account, group))
 
     caption = (
-        f"📄 <b>Laporan {scope_label}</b> · {len(entries)} akun\n"
+        f"📄 <b>Laporan {scope_label}</b> · {len(unique_accounts)} akun\n"
         f"💰 Equity {_money(total_equity)} · PnL {_signed_money(total_pnl)} ({roi:+.2f}%)"
     )
     return filename, "\n".join(lines).rstrip() + "\n", caption

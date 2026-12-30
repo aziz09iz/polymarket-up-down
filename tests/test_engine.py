@@ -253,5 +253,126 @@ class TestMigration(unittest.TestCase):
                 engine.close()
 
 
+class TestSharedLiveLedger(unittest.TestCase):
+    """Satu akun bersama, saldo tidak dibagi, statistik per strategi."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "shared.db")
+        self.s1 = PaperEngine(self.path, 1000.0, account="LIVE", strategy="S1")
+        self.s2 = PaperEngine(self.path, 1000.0, account="LIVE", strategy="S2")
+
+    def tearDown(self):
+        self.s1.close()
+        self.s2.close()
+        self.tmp.cleanup()
+
+    def test_one_account_and_full_balance_for_every_strategy(self):
+        self.assertEqual(self.s1.accounts(), ["LIVE"])
+        self.s1.open_position("m1", "Up", 0.50, 10.0)
+        self.s2.open_position("m1", "Down", 0.50, 10.0)
+        self.assertAlmostEqual(self.s1.balance(), 980.0)
+        self.assertAlmostEqual(self.s2.balance(), 980.0)
+        self.assertAlmostEqual(self.s1.stats()["start_balance"], 1000.0)
+        self.assertAlmostEqual(self.s2.stats()["start_balance"], 1000.0)
+
+    def test_same_market_allowed_per_strategy(self):
+        p1 = self.s1.open_position("m1", "Up", 0.50, 10.0)
+        p2 = self.s2.open_position("m1", "Down", 0.50, 10.0)
+        self.assertIsNotNone(p1)
+        self.assertIsNotNone(p2)
+        self.assertEqual(self.s1.position_for("m1")["side"], "Up")
+        self.assertEqual(self.s2.position_for("m1")["side"], "Down")
+
+    def test_settlement_and_stats_isolated_per_strategy(self):
+        self.s1.open_position("m1", "Up", 0.50, 10.0)
+        self.s2.open_position("m1", "Down", 0.50, 10.0)
+        self.s1.settle("m1", "Up")  # S1 menang
+        self.assertEqual(self.s1.position_for("m1")["status"], "WON")
+        self.assertEqual(self.s2.position_for("m1")["status"], "OPEN")
+        st1, st2 = self.s1.stats(), self.s2.stats()
+        self.assertEqual((st1["wins"], st1["losses"]), (1, 0))
+        self.assertEqual((st2["wins"], st2["losses"]), (0, 0))
+        self.assertAlmostEqual(st1["pnl"], 10.0)
+        self.assertAlmostEqual(st2["pnl"], 0.0)
+        self.assertAlmostEqual(st1["balance"], 1000.0)
+        self.assertAlmostEqual(st2["balance"], 1000.0)
+
+        self.s2.settle("m1", "Up")  # S2 kalah
+        st1, st2 = self.s1.stats(), self.s2.stats()
+        self.assertAlmostEqual(st1["pnl"], 10.0)
+        self.assertAlmostEqual(st2["pnl"], -10.0)
+        self.assertAlmostEqual(self.s1.balance(), 1000.0)
+        self.assertEqual(self.s1.strategies_for("LIVE"), ["S1", "S2"])
+        self.assertEqual([r["side"] for r in self.s1.trade_rows()], ["Up"])
+
+    def test_daily_and_window_stats_isolated(self):
+        self.s1.open_position("m1", "Up", 0.50, 10.0)
+        self.s2.open_position("m2", "Up", 0.50, 10.0)
+        self.s1.settle("m1", "Up")
+        self.assertEqual(self.s1.window_stats(0)["n"], 1)
+        self.assertEqual(self.s2.window_stats(0)["n"], 0)
+        self.assertEqual(self.s1.daily_stats(7)[0]["n"], 1)
+        self.assertEqual(self.s2.daily_stats(7), [])
+
+
+class TestStrategyMigration(unittest.TestCase):
+    def test_old_positions_table_gets_strategy_column(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "oldmulti.db")
+            db = sqlite3.connect(path)
+            db.executescript(
+                """
+                CREATE TABLE accounts (name TEXT PRIMARY KEY, balance REAL NOT NULL,
+                    start_balance REAL NOT NULL, created_at INTEGER NOT NULL);
+                INSERT INTO accounts VALUES ('s1', 990, 1000, 1);
+                CREATE TABLE positions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account TEXT NOT NULL,
+                    market_slug TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    odds REAL NOT NULL,
+                    stake REAL NOT NULL,
+                    shares REAL NOT NULL,
+                    fee REAL NOT NULL DEFAULT 0,
+                    entry_ts INTEGER NOT NULL,
+                    candle_ts INTEGER,
+                    btc_price REAL,
+                    bb_close REAL,
+                    bb_mid REAL,
+                    bb_upper REAL,
+                    bb_lower REAL,
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    order_id TEXT,
+                    exit_ts INTEGER,
+                    payout REAL,
+                    payout_fee REAL,
+                    pnl REAL,
+                    settle_src TEXT,
+                    UNIQUE(account, market_slug)
+                );
+                INSERT INTO positions (account, market_slug, side, odds, stake, shares, entry_ts, status)
+                    VALUES ('s1', 'm1', 'Up', 0.5, 10, 20, 1, 'OPEN');
+                CREATE TABLE equity (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL,
+                    ts INTEGER NOT NULL, balance REAL NOT NULL, exposure REAL NOT NULL,
+                    equity REAL NOT NULL);
+                """
+            )
+            db.commit()
+            db.close()
+
+            engine = PaperEngine(path, 1000.0, account="s1")
+            try:
+                pos = engine.position_for("m1")
+                self.assertIsNotNone(pos)
+                self.assertEqual(pos["strategy"], "")
+                self.assertEqual(engine.stats()["open"], 1)
+                self.assertEqual(engine.strategy, "")
+            finally:
+                engine.close()
+
+
 if __name__ == "__main__":
     unittest.main()

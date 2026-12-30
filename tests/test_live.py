@@ -46,6 +46,7 @@ class FakeClient:
         self.open_orders = []
         self.warmed = []
         self.balance_calls = 0
+        self.book_calls = 0
         self.redeemed = []
         self.conditional = {}
 
@@ -73,6 +74,7 @@ class FakeClient:
         return SimpleNamespace(balance=self.conditional.get(asset_id, 0), allowances={})
 
     def get_order_book(self, asset_id):
+        self.book_calls += 1
         level = SimpleNamespace(price="0.55", size="100")
         return SimpleNamespace(asks=[level])
 
@@ -517,6 +519,167 @@ class TestLiveEngine(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             engine.open_position("m1", "Up", 0.55, 5.0)
         self.assertEqual(engine.position_for("m1")["status"], "FAILED")
+
+    def test_snapshot_fast_path_skips_sdk_book(self):
+        client, engine = self.make()
+        engine.open_position(
+            "m1", "Up", 0.55, 5.0, max_price=0.60, snapshot=(0.55, 0.001, 100.0)
+        )
+        self.assertEqual(client.book_calls, 0)
+        self.assertEqual(len(client.orders), 1)
+        self.assertEqual(client.orders[-1]["max_price"], 0.60)
+
+    def test_snapshot_cache_shared_between_engines(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "live.db")
+            client = FakeClient()
+            limits = LiveLimits(max_stake=5)
+            broker = LiveBroker(limits, client=client, market_client=FakeMarkets())
+            e1 = LiveEngine(broker, db, 100.0, "LIVE", limits, strategy="S1")
+            e2 = LiveEngine(broker, db, 100.0, "LIVE", limits, strategy="S2")
+            cache = {}
+            try:
+                e1.open_position("m1", "Up", 0.55, 5.0, max_price=0.60, snapshot_cache=cache)
+                e2.open_position("m2", "Up", 0.55, 5.0, max_price=0.60, snapshot_cache=cache)
+                self.assertEqual(client.book_calls, 1)
+                self.assertEqual(len(client.orders), 2)
+            finally:
+                e1.close()
+                e2.close()
+
+
+class TestSharedLiveAccount(unittest.TestCase):
+    def test_one_account_full_balance_and_per_strategy_stats(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "live.db")
+            client = FakeClient(balance=50_000_000)
+            limits = LiveLimits(max_stake=5, max_open_positions=10, max_daily_loss=25)
+            broker = LiveBroker(limits, client=client, market_client=FakeMarkets())
+            e1 = LiveEngine(broker, db, 50.0, "LIVE", limits, strategy="S1")
+            e2 = LiveEngine(broker, db, 50.0, "LIVE", limits, strategy="S2")
+            try:
+                self.assertEqual(e1.accounts(), ["LIVE"])
+                self.assertAlmostEqual(e1.balance(), 50.0)
+                self.assertAlmostEqual(e2.balance(), 50.0)
+                self.assertAlmostEqual(e1.start_balance(), 50.0)
+                self.assertAlmostEqual(e2.start_balance(), 50.0)
+
+                self.assertIsNotNone(e1.open_position("m1", "Up", 0.55, 5.0))
+                # S2 tetap bisa entry market yang sama, bukan dianggap duplikat.
+                self.assertIsNotNone(e2.open_position("m1", "Down", 0.55, 5.0))
+                self.assertAlmostEqual(e1.balance(), 40.0)
+                self.assertAlmostEqual(e2.balance(), 40.0)
+
+                e1.settle("m1", "Up")
+                st1, st2 = e1.stats(), e2.stats()
+                self.assertEqual((st1["wins"], st1["losses"]), (1, 0))
+                self.assertEqual((st2["wins"], st2["losses"]), (0, 0))
+                self.assertEqual(e2.position_for("m1")["status"], "OPEN")
+                self.assertAlmostEqual(st1["pnl"], 5.0)
+                self.assertAlmostEqual(st2["pnl"], 0.0)
+            finally:
+                e1.close()
+                e2.close()
+
+
+class TestRunLiveSingleAccount(unittest.TestCase):
+    def test_run_live_creates_one_account_with_full_balance(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from btc_updown.cli import run_live
+        from btc_updown.config import Config
+        from btc_updown.strategy import StrategySpec
+
+        captured = []
+
+        class FakeBroker:
+            def __init__(self, limits):
+                self.limits = limits
+                self.client = SimpleNamespace(setup_trading_approvals=lambda: None)
+
+            def preflight(self):
+                return {
+                    "address": "0xABC",
+                    "collateral_usdc": 50.0,
+                    "allowances": {"0xEX": 1e18},
+                    "allowance_usdc": 1e18,
+                    "ready": True,
+                    "max_stake": 1.0,
+                }
+
+            def collateral_balance(self):
+                return 50.0
+
+            def cancel_orphan_orders(self, known):
+                return []
+
+        class FakeBot:
+            def __init__(self, cfg, tg=None, runtimes=None, verbose=False,
+                         settings_path="config.yaml", listen_commands=True):
+                self.runtimes = runtimes or []
+                self.tg = tg
+                captured.append(self)
+
+            def log(self, *args):
+                pass
+
+            def run(self):
+                pass
+
+        class FakeTg:
+            def __init__(self):
+                self.sent = []
+
+            def send(self, text):
+                self.sent.append(text)
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "live.db")
+            cfg = Config(
+                live_enabled=True,
+                live_max_stake=1.0,
+                live_max_daily_loss=5.0,
+                live_max_open_positions=5,
+                db_path=db,
+                strategy_specs=(
+                    StrategySpec("S1", 20, 2.0, "breakout", 0.60),
+                    StrategySpec("S2", 20, 2.0, "breakout", 0.60),
+                ),
+            )
+            args = SimpleNamespace(
+                setup_session=False, live_check=False, live_setup=False,
+                verbose=False, config="config.yaml", no_commands=True,
+            )
+            tg = FakeTg()
+            with mock.patch("btc_updown.live.LiveBroker", FakeBroker), \
+                    mock.patch("btc_updown.cli.Bot", FakeBot):
+                code = run_live(cfg, tg, args)
+            self.assertEqual(code, 0)
+            self.assertEqual(len(captured), 1)
+            runtimes = captured[0].runtimes
+            self.assertEqual([rt.spec.name for rt in runtimes], ["S1", "S2"])
+            try:
+                for rt in runtimes:
+                    self.assertEqual(rt.engine.account, "LIVE")
+                    self.assertAlmostEqual(rt.engine.balance(), 50.0)
+                    self.assertAlmostEqual(rt.engine.start_balance(), 50.0)
+                self.assertEqual(runtimes[0].engine.accounts(), ["LIVE"])
+                self.assertEqual(
+                    {rt.engine.strategy for rt in runtimes}, {"S1", "S2"}
+                )
+            finally:
+                for rt in runtimes:
+                    rt.engine.close()
+            self.assertTrue(any("LIVE TRADING AKTIF" in m for m in tg.sent))
 
 
 if __name__ == "__main__":

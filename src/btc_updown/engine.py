@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS positions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     account     TEXT NOT NULL,
+    strategy    TEXT NOT NULL DEFAULT '',
     market_slug TEXT NOT NULL,
     side        TEXT NOT NULL,
     odds        REAL NOT NULL,
@@ -40,7 +41,7 @@ CREATE TABLE IF NOT EXISTS positions (
     payout_fee  REAL,
     pnl         REAL,
     settle_src  TEXT,
-    UNIQUE(account, market_slug)
+    UNIQUE(account, strategy, market_slug)
 );
 CREATE TABLE IF NOT EXISTS equity (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,8 +62,17 @@ CREATE INDEX IF NOT EXISTS idx_positions_account ON positions(account);
 class PaperEngine:
     """Akun paper murni lokal - tidak pernah mengirim order uang nyata."""
 
-    def __init__(self, db_path: str = "paper.db", start_balance: float = 1000.0, account: str = "main"):
+    def __init__(
+        self,
+        db_path: str = "paper.db",
+        start_balance: float = 1000.0,
+        account: str = "main",
+        strategy: str = "",
+    ):
         self.account = account
+        # Atribusi posisi di dalam satu akun. Kosong = akun paper lama
+        # (satu akun = satu strategi); live bersama memakai nama strategi.
+        self.strategy = strategy or ""
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(db_path, check_same_thread=False)
@@ -72,6 +82,7 @@ class PaperEngine:
         self.db.execute("PRAGMA busy_timeout = 5000")
         self.db.executescript(SCHEMA)
         self._migrate()
+        self._migrate_strategy()
         self.db.executescript(INDEXES)
         cols = [r[1] for r in self.db.execute("PRAGMA table_info(positions)")]
         if "order_id" not in cols:  # DB lama (kolom audit order)
@@ -125,6 +136,23 @@ class PaperEngine:
         self.db.execute("DROP TABLE account")
         self.db.commit()
 
+    def _migrate_strategy(self) -> None:
+        """Tambah kolom ``strategy`` dan unique per strategi pada DB lama."""
+        cols = [r[1] for r in self.db.execute("PRAGMA table_info(positions)")]
+        if "strategy" in cols:
+            return
+        self.db.execute("ALTER TABLE positions RENAME TO positions_pre_strategy")
+        self.db.executescript(SCHEMA)
+        old_cols = set(cols)
+        new_cols = [r[1] for r in self.db.execute("PRAGMA table_info(positions)")]
+        copy_cols = [c for c in new_cols if c in old_cols]
+        joined = ", ".join(copy_cols)
+        self.db.execute(
+            f"INSERT INTO positions ({joined}) SELECT {joined} FROM positions_pre_strategy"
+        )
+        self.db.execute("DROP TABLE positions_pre_strategy")
+        self.db.commit()
+
     # -- account -----------------------------------------------------------
     def balance(self, account: str | None = None) -> float:
         name = account or self.account
@@ -146,17 +174,44 @@ class PaperEngine:
         return int(row["created_at"]) if row else 0
 
     # -- positions ---------------------------------------------------------
-    def position_for(self, market_slug: str, account: str | None = None) -> sqlite3.Row | None:
+    def _strategy(self, strategy: str | None) -> str:
+        return self.strategy if strategy is None else (strategy or "")
+
+    def position_for(
+        self, market_slug: str, account: str | None = None, strategy: str | None = None
+    ) -> sqlite3.Row | None:
         return self.db.execute(
-            "SELECT * FROM positions WHERE account = ? AND market_slug = ? ORDER BY id DESC LIMIT 1",
-            (account or self.account, market_slug),
+            "SELECT * FROM positions WHERE account = ? AND strategy = ? AND market_slug = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (account or self.account, self._strategy(strategy), market_slug),
         ).fetchone()
 
-    def open_positions(self, account: str | None = None) -> list[sqlite3.Row]:
+    def open_positions(
+        self, account: str | None = None, strategy: str | None = None
+    ) -> list[sqlite3.Row]:
         return self.db.execute(
-            "SELECT * FROM positions WHERE status = 'OPEN' AND account = ? ORDER BY id",
+            "SELECT * FROM positions WHERE status = 'OPEN' AND account = ? AND strategy = ? "
+            "ORDER BY id",
+            (account or self.account, self._strategy(strategy)),
+        ).fetchall()
+
+    def strategies_for(self, account: str | None = None) -> list[str]:
+        """Daftar nama strategi yang punya posisi di satu akun."""
+        rows = self.db.execute(
+            "SELECT DISTINCT strategy FROM positions "
+            "WHERE account = ? AND strategy != '' ORDER BY strategy",
             (account or self.account,),
         ).fetchall()
+        return [str(r["strategy"]) for r in rows]
+
+    def _account_exposure(self, account: str | None = None) -> float:
+        """Total exposure seluruh strategi di satu akun (semua posisi OPEN)."""
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(shares * odds), 0) AS exposure FROM positions "
+            "WHERE status = 'OPEN' AND account = ?",
+            (account or self.account,),
+        ).fetchone()
+        return float(row["exposure"] or 0.0)
 
     def entry_stake(self, stake: float) -> float:
         """Stake yang benar-benar dipakai untuk entry (akun live membatasi)."""
@@ -177,6 +232,8 @@ class PaperEngine:
         max_price: float | None = None,
         token: str | None = None,
         tick: float | None = None,
+        snapshot: tuple | None = None,
+        snapshot_cache: dict | None = None,
     ) -> int | None:
         """Buka posisi paper.
 
@@ -189,6 +246,7 @@ class PaperEngine:
         Kas berkurang sebesar stake + fee.
         """
         name = account or self.account
+        _ = (snapshot, snapshot_cache)  # hanya relevan untuk live
         if odds <= 0 or odds >= 1:
             raise ValueError(f"odds tidak valid: {odds}")
         if self.position_for(market_slug, name) is not None:
@@ -205,11 +263,11 @@ class PaperEngine:
         bb_close, bb_mid, bb_upper, bb_lower = bb if bb else (None, None, None, None)
         cur = self.db.execute(
             """INSERT INTO positions
-               (account, market_slug, side, odds, stake, shares, fee, entry_ts, candle_ts,
+               (account, strategy, market_slug, side, odds, stake, shares, fee, entry_ts, candle_ts,
                 btc_price, bb_close, bb_mid, bb_upper, bb_lower, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')""",
             (
-                name, market_slug, side, odds, stake, shares, fee, int(time.time()),
+                name, self.strategy, market_slug, side, odds, stake, shares, fee, int(time.time()),
                 candle_ts, btc_price, bb_close, bb_mid, bb_upper, bb_lower,
             ),
         )
@@ -226,12 +284,14 @@ class PaperEngine:
         source: str = "gamma",
         settle_fee_bps: float = 0.0,
         account: str | None = None,
+        strategy: str | None = None,
     ) -> dict | None:
         """Selesaikan posisi OPEN berdasarkan hasil market."""
         name = account or self.account
         pos = self.db.execute(
-            "SELECT * FROM positions WHERE account = ? AND market_slug = ? AND status = 'OPEN' ORDER BY id DESC LIMIT 1",
-            (name, market_slug),
+            "SELECT * FROM positions WHERE account = ? AND strategy = ? AND market_slug = ? "
+            "AND status = 'OPEN' ORDER BY id DESC LIMIT 1",
+            (name, self._strategy(strategy), market_slug),
         ).fetchone()
         if pos is None:
             return None
@@ -273,7 +333,7 @@ class PaperEngine:
     # -- metrics -----------------------------------------------------------
     def record_equity(self, account: str | None = None) -> None:
         name = account or self.account
-        exposure = sum(float(p["shares"]) * float(p["odds"]) for p in self.open_positions(name))
+        exposure = self._account_exposure(name)
         bal = self.balance(name)
         self.db.execute(
             "INSERT INTO equity (account, ts, balance, exposure, equity) VALUES (?, ?, ?, ?, ?)",
@@ -281,10 +341,12 @@ class PaperEngine:
         )
         self.db.commit()
 
-    def stats(self, account: str | None = None) -> dict:
+    def stats(self, account: str | None = None, strategy: str | None = None) -> dict:
         name = account or self.account
+        strat = self._strategy(strategy)
         rows = self.db.execute(
-            "SELECT status, odds, pnl FROM positions WHERE account = ? ORDER BY id", (name,)
+            "SELECT status, odds, pnl FROM positions WHERE account = ? AND strategy = ? ORDER BY id",
+            (name, strat),
         ).fetchall()
         settled = [r for r in rows if r["status"] in ("WON", "LOST")]
         wins = sum(1 for r in settled if r["status"] == "WON")
@@ -311,19 +373,30 @@ class PaperEngine:
 
         bal = self.balance(name)
         start = self.start_balance(name)
-        exposure = sum(float(p["shares"]) * float(p["odds"]) for p in self.open_positions(name))
+        exposure = sum(
+            float(p["shares"]) * float(p["odds"]) for p in self.open_positions(name, strat)
+        )
+        account_exposure = self._account_exposure(name)
+        realized = sum(pnls)
+        account_pnl = bal - start
+        # Akun bersama (live): saldo/equity milik akun, PnL milik strategi.
+        scoped = bool(strat)
+        pnl = realized if scoped else account_pnl
         return {
             "account": name,
+            "strategy": strat,
             "balance": bal,
             "start_balance": start,
             "exposure": exposure,
-            "equity": bal + exposure,
+            "account_exposure": account_exposure,
+            "equity": bal + (account_exposure if scoped else exposure),
             "open": sum(1 for r in rows if r["status"] == "OPEN"),
             "wins": wins,
             "losses": losses,
             "win_rate": (wins / len(settled)) if settled else 0.0,
-            "pnl": bal - start,
-            "roi": ((bal - start) / start) if start else 0.0,
+            "pnl": pnl,
+            "account_pnl": account_pnl,
+            "roi": (pnl / start) if start else 0.0,
             "avg_odds": (sum(float(r["odds"]) for r in settled) / len(settled)) if settled else 0.0,
             "pf": (gross_win / gross_loss) if gross_loss else float("inf"),
             "max_dd": max_dd,
@@ -332,12 +405,14 @@ class PaperEngine:
             "streak": streak,
         }
 
-    def window_stats(self, since: int, account: str | None = None) -> dict:
+    def window_stats(
+        self, since: int, account: str | None = None, strategy: str | None = None
+    ) -> dict:
         """Statistik trade yang selesai sejak timestamp tertentu."""
         rows = self.db.execute(
             "SELECT status, pnl FROM positions "
-            "WHERE account = ? AND status IN ('WON', 'LOST') AND exit_ts >= ?",
-            (account or self.account, int(since)),
+            "WHERE account = ? AND strategy = ? AND status IN ('WON', 'LOST') AND exit_ts >= ?",
+            (account or self.account, self._strategy(strategy), int(since)),
         ).fetchall()
         wins = sum(1 for r in rows if r["status"] == "WON")
         return {
@@ -347,7 +422,9 @@ class PaperEngine:
             "pnl": sum(float(r["pnl"] or 0) for r in rows),
         }
 
-    def daily_stats(self, days: int = 7, account: str | None = None) -> list[dict]:
+    def daily_stats(
+        self, days: int = 7, account: str | None = None, strategy: str | None = None
+    ) -> list[dict]:
         """Ringkasan PnL per hari (UTC) dari trade yang selesai, terbaru dulu."""
         rows = self.db.execute(
             """SELECT date(exit_ts, 'unixepoch') AS day,
@@ -355,11 +432,12 @@ class PaperEngine:
                       SUM(CASE WHEN status = 'WON' THEN 1 ELSE 0 END) AS wins,
                       COALESCE(SUM(pnl), 0) AS pnl
                FROM positions
-               WHERE account = ? AND status IN ('WON', 'LOST') AND exit_ts IS NOT NULL
+               WHERE account = ? AND strategy = ? AND status IN ('WON', 'LOST')
+                 AND exit_ts IS NOT NULL
                GROUP BY day
                ORDER BY day DESC
                LIMIT ?""",
-            (account or self.account, int(days)),
+            (account or self.account, self._strategy(strategy), int(days)),
         ).fetchall()
         return [
             {
@@ -379,20 +457,25 @@ class PaperEngine:
         wib = datetime.fromtimestamp(int(ts), UTC) + timedelta(hours=7)
         return wib.strftime("%m-%d %H:%M")
 
-    def trade_rows(self, account: str | None = None) -> list[sqlite3.Row]:
-        """Semua baris posisi satu akun (semua status), urut id."""
+    def trade_rows(
+        self, account: str | None = None, strategy: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Semua baris posisi satu akun/strategi (semua status), urut id."""
         return self.db.execute(
-            "SELECT * FROM positions WHERE account = ? ORDER BY id",
-            (account or self.account,),
+            "SELECT * FROM positions WHERE account = ? AND strategy = ? ORDER BY id",
+            (account or self.account, self._strategy(strategy)),
         ).fetchall()
 
     # status yang masih dianggap posisi belum resolved (bukan riwayat trade)
     UNRESOLVED_STATUSES = ("OPEN", "PENDING", "UNVERIFIED")
 
-    def history_text(self, limit: int = 5, account: str | None = None) -> str:
+    def history_text(
+        self, limit: int = 5, account: str | None = None, strategy: str | None = None
+    ) -> str:
         rows = self.db.execute(
-            "SELECT * FROM positions WHERE account = ? AND status != 'OPEN' ORDER BY id DESC LIMIT ?",
-            (account or self.account, limit),
+            "SELECT * FROM positions WHERE account = ? AND strategy = ? AND status != 'OPEN' "
+            "ORDER BY id DESC LIMIT ?",
+            (account or self.account, self._strategy(strategy), limit),
         ).fetchall()
         if not rows:
             return "Belum ada trade yang selesai."
@@ -410,13 +493,20 @@ class PaperEngine:
             )
         return "\n".join(lines)
 
-    def positions_text(self, limit: int = 10, account: str | None = None) -> str:
+    def positions_text(
+        self, limit: int = 10, account: str | None = None, strategy: str | None = None
+    ) -> str:
         """Hanya posisi yang masih terbuka / belum resolved, tanpa riwayat."""
         placeholders = ",".join("?" for _ in self.UNRESOLVED_STATUSES)
         rows = self.db.execute(
-            f"SELECT * FROM positions WHERE account = ? AND status IN ({placeholders}) "
-            "ORDER BY id DESC LIMIT ?",
-            (account or self.account, *self.UNRESOLVED_STATUSES, limit),
+            f"SELECT * FROM positions WHERE account = ? AND strategy = ? "
+            f"AND status IN ({placeholders}) ORDER BY id DESC LIMIT ?",
+            (
+                account or self.account,
+                self._strategy(strategy),
+                *self.UNRESOLVED_STATUSES,
+                limit,
+            ),
         ).fetchall()
         if not rows:
             return "Tidak ada posisi terbuka."

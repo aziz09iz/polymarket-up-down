@@ -86,10 +86,11 @@ Filter entry global di section `trading` (`min_entry_price: 0.35`,
 `pattern_bb_pos_min/max: -0.25/0.0`) memblokir entry yang secara historis rugi.
 Semua strategi paper_only; live tetap butuh `--live`.
 
-Bot menjalankan semua strategi yang `enabled: true`. Di live, tiap strategi punya
-**akun ledger sendiri** (atribusi PnL per strategi) dengan modal dialokasikan
-sama rata dari saldo wallet. Batas rugi harian dan jumlah posisi dihitung
-**gabungan** untuk seluruh wallet.
+Bot menjalankan semua strategi yang `enabled: true`. Di live, semua strategi
+memakai **satu akun ledger** `LIVE` dengan saldo penuh wallet (tidak dibagi
+pro rata); tiap posisi diberi tag `strategy` sehingga PnL, win rate, dan
+statistik lain tetap terpisah per strategi. Batas rugi harian dan jumlah posisi
+dihitung **gabungan** untuk seluruh wallet.
 
 Temuan riset (24-48 jam data historis): varian **momentum/continuation**
 konsisten positif, sedangkan **reversal** (BB reversal, RSI reversal, fade,
@@ -228,6 +229,7 @@ Dua file, dipisah jelas:
 | `live.max_daily_loss` | `25` | Blok entry kalau rugi harian tercapai |
 | `live.max_open_positions` | `2` | Maksimum posisi live terbuka |
 | `live.auto_redeem` | `false` | Coba redeem kemenangan lewat relayer (gasless) |
+| `live.book_max_age_seconds` | `2` | Umur maksimal snapshot book WebSocket sebelum live fallback ke SDK `GET /book` |
 
 ## Command Telegram
 
@@ -424,9 +426,17 @@ live:
   auto_redeem: false     # nyalakan setelah yakin
 ```
 
-Semua strategi dengan `enabled: true` dijalankan di live, masing-masing dengan
-akun ledger sendiri. Modal dibagi rata antar strategi, dan guard rugi harian
-berlaku gabungan. Stake entry live = `min(paper.stake, live.max_stake)`.
+Semua strategi dengan `enabled: true` dijalankan di live dalam **satu akun
+ledger `LIVE`** — saldo wallet tidak dibagi. Setiap strategi tetap menyimpan
+statistik sendiri (PnL, win rate, PF, drawdown, riwayat trade) karena posisi
+ditandai kolom `strategy`; guard rugi harian dan jumlah posisi tetap berlaku
+gabungan. Stake entry live = `min(paper.stake, live.max_stake)`.
+
+Saat sinyal masuk, live memakai snapshot order book dari WebSocket CLOB yang
+sudah diterima (tanpa `GET /book` tambahan); kalau snapshot tidak tersedia atau
+lebih tua dari `live.book_max_age_seconds`, bot fallback ke SDK `GET /book`.
+Keepalive, reconcile, redeem, notifikasi Telegram, dan pre-warm metadata SDK
+berjalan di worker latar agar tidak menahan jalur entry.
 
 ### 7. Preflight (tidak mengirim order)
 
@@ -443,9 +453,10 @@ hasilnya ke Telegram. Kalau muncul `⛔ live error`, credential belum benar.
 python -m btc_updown --live
 ```
 
-Bot akan: preflight → alert "LIVE TRADING AKTIF" → jalankan strategi dengan akun
-`LIVE <nama strategi>` → order market FAK (isi atau batal) lewat CLOB. Saldo
-ledger live dimulai dari saldo pUSD sebenarnya di wallet.
+Bot akan: preflight → alert "LIVE TRADING AKTIF" → jalankan semua strategi dalam
+satu akun `LIVE` → order market FAK (isi atau batal) lewat CLOB. Saldo ledger
+live dimulai dari saldo pUSD sebenarnya di wallet dan tidak dibagi per strategi;
+setiap order tetap tercatat atas nama strateginya.
 
 Sebelum mengirim order, bot mengecek **kedalaman ask** di harga ≤ `max_price`
 (dari order book yang sama, tanpa request tambahan). Kalau depth kurang untuk
@@ -519,11 +530,13 @@ Bot ringan (~100-200 MB RAM, CPU hampir idle); pemakaian disk terbesar ada di
 venv `polymarket-client` (~300-500 MB); DB SQLite dan log kecil (log di-rotate).
 Untuk 24/7, pilih lokasi VPS yang tidak ter-geoblock Polymarket.
 
-**Bisa 1 wallet menjalankan 2 strategi?** Bisa. Tiap strategi punya akun ledger
-sendiri sehingga PnL/win-rate bisa dibandingkan. Di live, semua strategi memakai
-Deposit Wallet yang sama, jadi exposure bisa menumpuk (maksimal `max_stake` per
-order) dan strategi bisa mengambil sisi berlawanan di market yang sama - guard
-rugi harian dihitung gabungan untuk membatasi risikonya.
+**Bisa 1 wallet menjalankan 2 strategi?** Bisa. Di paper, tiap strategi punya
+akun ledger sendiri. Di live, semua strategi memakai satu akun ledger `LIVE`
+dengan saldo penuh (tidak dibagi), tetapi posisi diberi tag strategi sehingga
+PnL/win-rate tetap bisa dibandingkan per strategi. Semua strategi memakai Deposit
+Wallet yang sama, jadi exposure bisa menumpuk (maksimal `max_stake` per order)
+dan strategi bisa mengambil sisi berlawanan di market yang sama - guard rugi
+harian dihitung gabungan untuk membatasi risikonya.
 
 ## Catatan & asumsi
 

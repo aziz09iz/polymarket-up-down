@@ -175,6 +175,7 @@ def apply_clob_message(
     cursors: dict[str, tuple[str, int]] | None = None,
     resync: set[str] | None = None,
     bids: dict[str, dict[float, float]] | None = None,
+    updated: dict[str, float] | None = None,
 ) -> set[str]:
     """Update state order book dari satu pesan CLOB market channel.
 
@@ -239,6 +240,8 @@ def apply_clob_message(
                 book.pop(price, None)
             else:
                 book[price] = size
+            if updated is not None:
+                updated[asset] = time.time()
         if resync is not None:
             resync.update(need)
         return need
@@ -277,6 +280,8 @@ def apply_clob_message(
                 except (KeyError, TypeError, ValueError):
                     continue
             bids[asset] = bid_book
+        if updated is not None:
+            updated[asset] = time.time()
         if ticks is not None and msg.get("tick_size") is not None:
             try:
                 ticks[asset] = float(msg["tick_size"])
@@ -294,6 +299,7 @@ class ClobBookStream:
         self._asks: dict[str, dict[float, float]] = {}
         self._bids: dict[str, dict[float, float]] = {}
         self._ticks: dict[str, float] = {}
+        self._updated: dict[str, float] = {}  # waktu update terakhir per asset
         self._cursors: dict[str, tuple[str, int]] = {}  # (epoch, seq) per asset
         self._resync: set[str] = set()
         self._tokens: tuple[str, ...] = ()
@@ -347,6 +353,7 @@ class ClobBookStream:
                         self._asks.clear()  # book lama tidak valid setelah reconnect
                         self._bids.clear()
                         self._ticks.clear()
+                        self._updated.clear()
                         self._cursors.clear()
                         self._resync.clear()
                     need_resync = False
@@ -384,7 +391,7 @@ class ClobBookStream:
                             for msg in messages:
                                 apply_clob_message(
                                     self._asks, msg, self._ticks, self._cursors,
-                                    self._resync, self._bids,
+                                    self._resync, self._bids, self._updated,
                                 )
                             # Gap sequence / epoch berubah: reconnect agar dapat
                             # snapshot book baru (sesuai spesifikasi resmi).
@@ -405,6 +412,7 @@ class ClobBookStream:
                     self._asks.clear()  # jangan pakai book basi setelah putus
                     self._bids.clear()
                     self._ticks.clear()
+                    self._updated.clear()
                     self._cursors.clear()
                     self._resync.clear()
             if self._stop.wait(backoff):
@@ -431,6 +439,12 @@ class ClobBookStream:
         if not asks and not bids:
             return None
         return bids, asks, tick
+
+    def snapshot_age(self, token_id: str) -> float | None:
+        """Umur update terakhir book token (detik), atau None kalau belum ada."""
+        with self._lock:
+            seen = self._updated.get(str(token_id))
+        return (time.time() - seen) if seen else None
 
     def depth_up_to(self, token_id: str, price: float) -> float | None:
         """Total size ask di harga ≤ price (None kalau book belum ada)."""
@@ -487,6 +501,34 @@ class ClobOdds:
         if self.stream is None or not token_id:
             return None
         return self.stream.depth_up_to(token_id, price)
+
+    def book_snapshot(
+        self, token_id: str | None, max_price: float | None = None, max_age: float | None = None
+    ) -> tuple[float | None, float, float] | None:
+        """(ask terbaik, tick, depth ≤ max_price) dari book WS yang masih segar.
+
+        Return None kalau stream tidak ada, book belum ada, atau umur book
+        melebihi ``max_age`` — pemanggil harus fallback ke SDK REST.
+        """
+        if self.stream is None or not token_id:
+            return None
+        if max_age is not None:
+            age = self.stream.snapshot_age(token_id)
+            if age is None or age > max_age:
+                return None
+        snap = self.stream.snapshot(token_id)
+        if snap is None:
+            return None
+        _bids, asks, tick = snap
+        levels = [
+            (price, size)
+            for price, size in asks.items()
+            if size > 0 and 0 < price < 1
+        ]
+        ask = min((price for price, _size in levels), default=None)
+        bound = max_price if max_price is not None else (ask if ask is not None else 1.0)
+        depth = sum(size for price, size in levels if price <= bound + 1e-9)
+        return ask, float(tick or 0.01), depth
 
     def stop(self) -> None:
         if self.stream is not None:

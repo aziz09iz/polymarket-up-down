@@ -144,6 +144,7 @@ class Config:
     live_max_open_positions: int = 2
     live_auto_redeem: bool = False
     live_reconcile_seconds: int = 600  # 0 = mati; cek on-chain vs ledger terjadwal
+    live_book_max_age_seconds: float = 2.0  # umur maks snapshot WS sebelum fallback SDK
 
 
 def parse_strategy_dict(item: dict) -> StrategySpec:
@@ -227,6 +228,7 @@ def load_config(path: str | Path | None = None, env_path: str | Path | None = No
         live_max_open_positions=_int(live.get("max_open_positions"), 2),
         live_auto_redeem=_as_bool(live.get("auto_redeem"), False),
         live_reconcile_seconds=_int(live.get("reconcile_seconds"), 600),
+        live_book_max_age_seconds=_float(live.get("book_max_age_seconds"), 2.0),
     )
     return apply_env(cfg, env_path)
 

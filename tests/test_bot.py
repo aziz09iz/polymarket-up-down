@@ -1078,5 +1078,195 @@ class TestBotFlow(unittest.TestCase):
         self.assertIn("Solved (WIB)", content)
 
 
+class TestLiveFastPathAndBackground(unittest.TestCase):
+    def test_live_uses_ws_snapshot_and_global_cap(self):
+        class SnapshotOdds(MockOdds):
+            def __init__(self, asks, snapshot):
+                super().__init__(asks)
+                self.snapshot = snapshot
+
+            def book_snapshot(self, token_id, max_price=None, max_age=None):
+                return self.snapshot
+
+        class RecordingLive(FakeLiveEngine):
+            def __init__(self):
+                super().__init__("LIVE")
+                self.strategy = "Fast"
+                self.calls = []
+
+            def open_position(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                return super().open_position(*args, **kwargs)
+
+        market = make_market()
+        runtime = StrategyRuntime(
+            StrategySpec("Fast", 20, 2.0, "breakout", 1.01), RecordingLive()
+        )
+        tg = QuietTelegram()
+        bot = Bot(
+            Config(
+                paper_latency_seconds=0.0,
+                entry_filters=EntryFilters(min_price=0.35, max_price=0.90),
+                live_book_max_age_seconds=2.0,
+            ),
+            feed=MockFeed(),
+            tg=tg,
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=SnapshotOdds({"Up": 0.55, "Down": 0.45}, (0.55, 0.001, 100.0)),
+        )
+        bot.tick()
+        self.assertEqual(len(runtime.engine.calls), 1)
+        _args, kwargs = runtime.engine.calls[0]
+        self.assertEqual(kwargs["snapshot"], (0.55, 0.001, 100.0))
+        self.assertEqual(kwargs["max_price"], 0.90)
+        self.assertEqual(kwargs["tick"], 0.001)
+
+    def test_live_ws_snapshot_above_cap_is_rejected(self):
+        class SnapshotOdds(MockOdds):
+            def book_snapshot(self, token_id, max_price=None, max_age=None):
+                return (0.95, 0.001, 100.0)
+
+        class RecordingLive(FakeLiveEngine):
+            def __init__(self):
+                super().__init__("LIVE")
+                self.strategy = "Fast"
+                self.calls = []
+
+            def open_position(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                return super().open_position(*args, **kwargs)
+
+        market = make_market()
+        runtime = StrategyRuntime(
+            StrategySpec("Fast", 20, 2.0, "breakout", 1.01), RecordingLive()
+        )
+        bot = Bot(
+            Config(
+                paper_latency_seconds=0.0,
+                entry_filters=EntryFilters(min_price=0.35, max_price=0.90),
+            ),
+            feed=MockFeed(),
+            tg=QuietTelegram(),
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=SnapshotOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.tick()
+        self.assertEqual(runtime.engine.calls, [])
+        self.assertIsNone(runtime.engine.position_for(market.slug))
+
+    def test_background_worker_offloads_notify_and_redeem(self):
+        class SlowRedeem(FakeLiveEngine):
+            def redeem(self, market, dry_run=False):
+                time.sleep(0.2)
+                self.redeemed.append(market.slug)
+                return {"status": "nothing-to-redeem"}
+
+        market = make_market()
+        runtime = StrategyRuntime(
+            StrategySpec("LiveSlow", 20, 2.0, "breakout", 0.60), SlowRedeem("LIVE")
+        )
+        tg = QuietTelegram()
+        bot = Bot(
+            Config(),
+            feed=MockFeed(),
+            tg=tg,
+            runtimes=[runtime],
+            market_fn=lambda slug: market,
+            odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+        )
+        bot.start_background()
+        try:
+            t0 = time.perf_counter()
+            bot.notify("halo entry", "entry")
+            self.assertLess(time.perf_counter() - t0, 0.1)
+            self.assertTrue(bot.flush_background(2.0))
+            self.assertIn("halo entry", tg.messages)
+
+            t0 = time.perf_counter()
+            bot._maybe_redeem(runtime, market)
+            self.assertLess(time.perf_counter() - t0, 0.1)
+            self.assertTrue(bot.flush_background(2.0))
+            self.assertEqual(runtime.engine.redeemed, [market.slug])
+        finally:
+            bot.stop_background()
+
+    def test_shared_live_report_counts_account_once(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "paper.db")
+            e1 = PaperEngine(db_path, 1000.0, account="LIVE", strategy="BB")
+            e2 = PaperEngine(db_path, 1000.0, account="LIVE", strategy="SQ")
+            try:
+                e1.open_position("m1", "Up", 0.50, 10.0)
+                e1.settle("m1", "Up")
+                e2.open_position("m2", "Up", 0.50, 10.0)
+                e2.settle("m2", "Up")
+                runtimes = [
+                    StrategyRuntime(StrategySpec("BB", 20, 2.0, "breakout", 1.01), e1),
+                    StrategyRuntime(StrategySpec("SQ", 20, 2.0, "breakout", 1.01), e2),
+                ]
+                result = build_report(
+                    Config(db_path=db_path), runtimes, scope="live",
+                    spec_label=lambda s: s.name,
+                )
+                self.assertIsNotNone(result)
+                _filename, content, caption = result
+                self.assertIn("## Akun: LIVE", content)
+                self.assertIn("1 akun · 2 strategi/buku", content)
+                self.assertIn("### Statistik per Strategi", content)
+                self.assertIn("### Strategi: BB", content)
+                self.assertIn("### Strategi: SQ", content)
+                self.assertIn("$1,020.00", content)
+                self.assertNotIn("$2,040.00", content)
+                self.assertIn("1 akun", caption)
+            finally:
+                e1.close()
+                e2.close()
+
+    def test_report_shared_live_from_paper_only_process(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "paper.db")
+            live1 = PaperEngine(db_path, 1000.0, account="LIVE", strategy="BB")
+            live2 = PaperEngine(db_path, 1000.0, account="LIVE", strategy="SQ")
+            paper = PaperEngine(db_path, 1000.0, account="PaperA")
+            try:
+                live1.open_position("m1", "Up", 0.50, 10.0)
+                live1.settle("m1", "Up")
+                live2.open_position("m2", "Up", 0.50, 10.0)
+                live2.settle("m2", "Up")
+                tg = QuietTelegram()
+                bot = Bot(
+                    Config(db_path=db_path),
+                    feed=MockFeed(),
+                    tg=tg,
+                    runtimes=[
+                        StrategyRuntime(
+                            StrategySpec("PaperA", 20, 2.0, "breakout", 0.60), paper
+                        )
+                    ],
+                    market_fn=lambda slug: make_market(),
+                    odds=MockOdds({"Up": 0.55, "Down": 0.45}),
+                )
+                bot.tg.incoming.append((tg.chat_id, "/report live"))
+                bot.handle_commands()
+                self.assertEqual(len(tg.documents), 1)
+                _filename, content, _caption = tg.documents[0]
+                self.assertIn("## Akun: LIVE", content)
+                self.assertIn("### Strategi: BB", content)
+                self.assertIn("### Strategi: SQ", content)
+                self.assertNotIn("PaperA", content)
+            finally:
+                live1.close()
+                live2.close()
+                paper.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -252,6 +252,42 @@ class TestClobMessages(unittest.TestCase):
         apply_clob_message(asks, "bukan dict")
         self.assertEqual(asks, {})
 
+    def test_updated_timestamp_and_snapshot_age(self):
+        from btc_updown.feeds.polymarket import ClobBookStream
+
+        updated = {}
+        asks = {}
+        apply_clob_message(
+            asks,
+            {"event_type": "book", "asset_id": "A",
+             "asks": [{"price": "0.5", "size": "2"}]},
+            updated=updated,
+        )
+        self.assertIn("A", updated)
+        stream = ClobBookStream()
+        stream._asks = asks
+        stream._updated = updated
+        age = stream.snapshot_age("A")
+        self.assertIsNotNone(age)
+        self.assertLess(age, 1.0)
+        self.assertIsNone(stream.snapshot_age("B"))
+
+    def test_clob_odds_book_snapshot_respects_max_price_and_age(self):
+        import time as _time
+
+        from btc_updown.feeds.polymarket import ClobBookStream, ClobOdds
+
+        stream = ClobBookStream()
+        stream._asks = {"A": {0.5: 10.0, 0.6: 5.0}}
+        stream._bids = {"A": {0.4: 2.0}}
+        stream._updated = {"A": _time.time()}
+        odds = ClobOdds()
+        odds.stream = stream
+        self.assertEqual(odds.book_snapshot("A", 0.55, max_age=1.0), (0.5, 0.01, 10.0))
+        self.assertEqual(odds.book_snapshot("A", 0.60, max_age=1.0), (0.5, 0.01, 15.0))
+        self.assertIsNone(odds.book_snapshot("A", 0.60, max_age=0.0))
+        self.assertIsNone(odds.book_snapshot("B", 0.60, max_age=1.0))
+
 
 if __name__ == "__main__":
     unittest.main()
